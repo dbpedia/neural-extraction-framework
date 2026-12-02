@@ -2080,57 +2080,64 @@ def node_4_judge(state: GraphState):
     # gate_rejected tracks WHY we are in RE_SEARCH. The gate's recovery path sets
     # RE_SEARCH with the SAME queries as a default, so the repeat-guard below would
     # otherwise see "identical queries" and approve a triple the gate just refused.
-    gate_rejected = False
-    if v_status in ["APPROVED", "OVERRIDE"]:
+    def _gate_check(status, triple_str):
+        """Run the SPARQL gate on a triple about to be emitted as `status`.
+
+        Returns (accepted, triple_str, failure) where triple_str may be swapped
+        (INVERTED) or have its object demoted to a literal (OBJ_MISSING), and
+        failure is None, "gate" (the gate rejected it) or "format" (the string
+        does not hold three URIs). Retry/recovery is left to the caller.
+        """
         # LITERAL OBJECTS bypass the URI-pair gate: there is no object URI to
         # verify and no edge to check. A datatype triple like
         #   <Angola_International_Airport> <runwayLength> "3800"
         # is valid by construction — Node 1 stated the value, the predicate is a
         # real DatatypeProperty. Accept it as-is.
-        if rank_1_obj_is_literal and v_status == "APPROVED":
+        if rank_1_obj_is_literal and status == "APPROVED":
             print("   🔢 Literal-object triple — skipping URI/relation gate (nothing to resolve).")
-        else:
-            uris = re.findall(r'<(.*?)>', final_triple_str)
-            if len(uris) == 3:
-                gate_result = verify_override_schema(uris[0], uris[1], uris[2], rule)
-                if gate_result == "INVERTED":
-                    # DBpedia stores this fact the other way round — swap so the
-                    # emitted triple follows the ontology direction.
-                    final_triple_str = f"<{uris[2]}> <{uris[1]}> <{uris[0]}>"
-                    print(f"   🔄 Subject/object SWAPPED to match ontology direction: {final_triple_str}")
-                elif gate_result == "OBJ_MISSING":
-                    # Subject is real, object URI absent from the store: keep the
-                    # faithful extraction with the sentence's own words as a quoted
-                    # literal. Bare-quoted form so the harness literal normalizer
-                    # (quote hints / value formats) applies exactly as for a
-                    # Node-2-miss literal.
-                    _raw_obj = (state.get('raw_object') or uris[2].split('/')[-1].replace('_', ' ')).strip()
-                    final_triple_str = f'<{uris[0]}> <{uris[1]}> "{_raw_obj}"'
-                    print(f"   🔁 Object demoted to literal: {final_triple_str}")
-                if not gate_result:
-                    gate_rejected = True
-                    if current_retry < 2:
-                        print("   🛑 SPARQL GATE BLOCKED! Invalid URI. Forcing RE_SEARCH to recover...")
-                        v_status = "RE_SEARCH"
-                        if not verdict.get('new_subject_query'):
-                            verdict['new_subject_query'] = state['raw_subject']
-                        if not verdict.get('new_object_query'):
-                            verdict['new_object_query'] = state['raw_object']
-                    else:
-                        v_status = "REJECTED_BY_SPARQL"
-                        final_triple_str = "Extraction Failed: SPARQL Gate blocked an unverified LLM hallucination."
-            else:
-                gate_rejected = True
-                if current_retry < 2:
-                    print("   🛑 URI FORMAT ERROR! Forcing RE_SEARCH to recover...")
-                    v_status = "RE_SEARCH"
-                    if not verdict.get('new_subject_query'):
-                        verdict['new_subject_query'] = state['raw_subject']
-                    if not verdict.get('new_object_query'):
-                        verdict['new_object_query'] = state['raw_object']
+            return True, triple_str, None
+        uris = re.findall(r'<(.*?)>', triple_str)
+        if len(uris) != 3:
+            return False, triple_str, "format"
+        gate_result = verify_override_schema(uris[0], uris[1], uris[2], rule)
+        if gate_result == "INVERTED":
+            # DBpedia stores this fact the other way round — swap so the
+            # emitted triple follows the ontology direction.
+            triple_str = f"<{uris[2]}> <{uris[1]}> <{uris[0]}>"
+            print(f"   🔄 Subject/object SWAPPED to match ontology direction: {triple_str}")
+        elif gate_result == "OBJ_MISSING":
+            # Subject is real, object URI absent from the store: keep the
+            # faithful extraction with the sentence's own words as a quoted
+            # literal. Bare-quoted form so the harness literal normalizer
+            # (quote hints / value formats) applies exactly as for a
+            # Node-2-miss literal.
+            _raw_obj = (state.get('raw_object') or uris[2].split('/')[-1].replace('_', ' ')).strip()
+            triple_str = f'<{uris[0]}> <{uris[1]}> "{_raw_obj}"'
+            print(f"   🔁 Object demoted to literal: {triple_str}")
+        if not gate_result:
+            return False, triple_str, "gate"
+        return True, triple_str, None
+
+    gate_rejected = False
+    if v_status in ["APPROVED", "OVERRIDE"]:
+        gate_ok, final_triple_str, gate_failure = _gate_check(v_status, final_triple_str)
+        if not gate_ok:
+            gate_rejected = True
+            if current_retry < 2:
+                if gate_failure == "gate":
+                    print("   🛑 SPARQL GATE BLOCKED! Invalid URI. Forcing RE_SEARCH to recover...")
                 else:
-                    v_status = "REJECTED_BY_SPARQL"
-                    final_triple_str = "Extraction Failed: Invalid URI formatting by LLM."
+                    print("   🛑 URI FORMAT ERROR! Forcing RE_SEARCH to recover...")
+                v_status = "RE_SEARCH"
+                if not verdict.get('new_subject_query'):
+                    verdict['new_subject_query'] = state['raw_subject']
+                if not verdict.get('new_object_query'):
+                    verdict['new_object_query'] = state['raw_object']
+            else:
+                v_status = "REJECTED_BY_SPARQL"
+                final_triple_str = ("Extraction Failed: SPARQL Gate blocked an unverified LLM hallucination."
+                                    if gate_failure == "gate" else
+                                    "Extraction Failed: Invalid URI formatting by LLM.")
 
     if v_status == "ADJUST_MATH":
         print("🚨 Math Sabotage Detected! Initializing Algebraic Solver...")
