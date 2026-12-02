@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir \
     fastapi uvicorn
 
 COPY src/autonomous_pipeline_v13.py src/surface_index.py src/chunked_runner.py \
-     src/text2kg_harness.py src/repair_tiers.py src/per_sentence_timeout.py \
+     src/text2kg_harness.py src/per_sentence_timeout.py \
      data/dbpedia.owl ./
 COPY deploy/serve.py ./
 

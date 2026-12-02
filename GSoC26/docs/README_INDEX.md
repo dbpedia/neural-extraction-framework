@@ -16,7 +16,7 @@ Built from the DBpedia Databus **generic** group, release **`2022.12.01`**
 ## Redis layout
 
 - Port **6380** by default (all scripts take/assume this; shared-instance safe:
-  only `sf:*` and `pop:*` namespaces are ever written, nothing is flushed).
+  only `sf:*`, `pop:*` and `rd:*` namespaces are ever written, nothing is flushed).
 - `sf:<surface form>` — HASH. Field = DBpedia URI local name (percent-decoded),
   value = **`<tier>|<final>`**, e.g. `0.9|5.8974`.
   - `tier` ∈ {1.0 labels, 0.9 redirects, 0.8 disambiguations} — the source
@@ -29,6 +29,12 @@ Built from the DBpedia Databus **generic** group, release **`2022.12.01`**
   (re)compute scores** — `lookup()` never reads it. Deletable after rescoring
   to save ~1.1 GiB; rebuild with `build_popularity.py` if scores must be
   recomputed later.
+- `rd:<alias local name>` — STRING, the canonical target of a redirect whose
+  alias contains a comma (`rd:Gujarat,_India` → `Gujarat`), both
+  percent-decoded. Read only by the pipeline's `CANONICALIZE_COMMA_COMPOUNDS`
+  emission rule; without these keys that rule silently does nothing. Built by
+  `build_redirect_aliases.py`; carried along by `export_index.py` /
+  `import_index.py`.
 
 Memory (measured on the full English index, Redis `used_memory`):
 ~3.7 GiB total = ~1.8 GiB `sf:*` (16.16 M keys) + ~1.1 GiB `pop:*` (21.68 M
@@ -43,6 +49,7 @@ keys) + allocator overhead. Without `pop:*`: ~2.5 GiB.
 | `build_popularity.py` | Stream `wikilinks` and count inbound links per target into `pop:*`. Idempotent (clears `pop:*` first). `--limit N`. |
 | `rescore_index.py` | Rewrite every `sf:*` value to `tier|final` using `pop:*`. Idempotent (tier is stored, never re-derived from a rescored value). |
 | `repair_tiers.py` | Re-stream labels + redirects and raise any stored tier that is too low (max-tier-wins repair). Idempotent. |
+| `build_redirect_aliases.py` | Stream `redirects` and write the `rd:*` comma-compound aliases the pipeline's canonicalization rule needs. Idempotent. `--limit N`, `--port`. |
 | `surface_index.py` | The lookup library (see below). |
 | `test_index.py` | 5 smoke assertions. (The `Arion_(comicsCharacter)` case fails by design — that URI is a WebNLG annotation artifact that never existed in DBpedia.) |
 | `eval_ranking.py` | Text2KGBench recall@15 / rank@1 / rank@3 per domain; `--compare` evaluates alternative sort keys. Needs `~/Text2KGBench`. |
