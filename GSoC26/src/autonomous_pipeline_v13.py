@@ -2296,7 +2296,18 @@ def node_4_judge(state: GraphState):
             else:
                 # Judge-initiated RE_SEARCH that can't improve the query. The math
                 # result was never gate-rejected, so let it proceed to the gate.
+                # The gate block above only ran for an APPROVED/OVERRIDE verdict,
+                # so it never saw this triple: run it here, otherwise the triple
+                # is emitted without any KB check. Rejection is final, as in the
+                # gate_rejected branch above (there is no new query to retry with).
                 v_status = "OVERRIDE" if is_final_attempt else "APPROVED"
+                gate_ok, final_triple_str, _ = _gate_check(v_status, final_triple_str)
+                if not gate_ok:
+                    print("      The SPARQL gate REJECTED this triple and no new query is")
+                    print("      available to recover with. The rejection STANDS.")
+                    v_status = "REJECTED_BY_SPARQL"
+                    final_triple_str = ("Extraction Failed: SPARQL Gate blocked an unverified triple "
+                                        "and query refinement had nothing new to try.")
         else:
             print("🔄 Query Refinement Triggered!")
             if verdict.get('new_subject_query'):
