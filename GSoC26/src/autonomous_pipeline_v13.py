@@ -1033,7 +1033,51 @@ def _context_variants(mention, sentence):
         for n in names[:6]:
             out.append(f"{m} ({n} {k})")
         out.append(f"{m} ({k})")
-    return out[:16]
+    # Bare-name qualifiers need no kind trigger: "Ardmore Airport in New
+    # Zealand" -> "Ardmore Airport (New Zealand)". Appended after the cap so
+    # every kind variant above is emitted exactly as before. A bare-name
+    # variant can also hit a redirect-source page (issue #67); the Node 2
+    # merge loop drops those via _bare_variant_is_redirect().
+    return out[:16] + [f"{m} ({n})" for n in names[:6]]
+
+
+# Index tiers, as built by scripts/build_index.py: 1.0 = labels, 0.9 =
+# redirects, 0.8 = disambiguations. One surface-form hash holds every
+# candidate for one surface, so a bare-name variant's pool can tell a real
+# disambiguated page from a redirect source: the redirect source's own label
+# IS the variant surface (tier 1.0) AND the redirect line for that same page
+# puts its target in the same hash at tier 0.9. A real page has no redirect
+# line, so no 0.9 entry; a surface that is only a redirect alias has no 1.0
+# entry — its target is the correct entity, so it is kept.
+_REDIRECT_TIER = 0.9
+
+
+def _is_bare_name_variant(variant):
+    """True for "<m> (<name>)" — a bare-name qualifier, as opposed to the
+    kind forms "<m> (... <kind>)" (same test as the audit script in PR #71)."""
+    m = re.match(r"^.*\(([^)]*)\)$", variant.replace(" ", "_"))
+    if not m:
+        return False
+    return m.group(1).split("_")[-1] not in _QUAL_KIND_TRIGGERS
+
+
+def _bare_variant_is_redirect(pool):
+    """True when a bare-name variant's surface-form pool shows its qualified
+    title is a redirect source page, not a real disambiguated entity.
+
+    `pool` is surface_index.candidates() output: (local_name, tier, final)
+    tuples for one surface. The parked fix in PR #71 guarded on the hit's
+    local name instead, but the snapshot indexes a redirect page as a tier-1
+    label of its own, so that guard accepted exactly the cases it was written
+    to drop. The tier pair (1.0 label + 0.9 redirect in the same hash) is the
+    signal the name check could not see.
+    """
+    has_label = any(
+        tier == 1.0 and local_name.endswith(")")
+        for local_name, tier, _ in pool
+    )
+    has_redirect = any(tier == _REDIRECT_TIER for _, tier, _ in pool)
+    return has_label and has_redirect
 
 
 def node_2_fetcher(state: GraphState):
@@ -1124,6 +1168,7 @@ def node_2_fetcher(state: GraphState):
     # fuzzy path would contaminate the ablation). Uses surface_index.lookup
     # directly so a variant miss doesn't print the misleading literal-path line.
     if USE_LOCAL_INDEX:
+        from surface_index import candidates as _sf_candidates
         from surface_index import lookup as _sf_lookup
         sentence = state.get("sentence") or ""
         for role, raw, cur in (("subject", state["raw_subject"], sub_c),
@@ -1131,10 +1176,27 @@ def node_2_fetcher(state: GraphState):
             seen = {d["resource"][0] for d in cur}
             extra = []
             for var in _context_variants(raw, sentence):
-                try:
-                    hits = _sf_lookup(var, k=2) or []
-                except Exception:
-                    hits = []
+                if _is_bare_name_variant(var):
+                    # Tier-aware lookup: a bare-name variant whose qualified
+                    # title is a redirect source page (#67) must not reach
+                    # Node 3 — the redirect target is a different entity, and
+                    # the qualifier-context bonus would let it outscore the
+                    # bare entity gold wants (41 frozen triples at risk).
+                    try:
+                        pool = _sf_candidates(var) or []
+                    except Exception:
+                        pool = []
+                    if _bare_variant_is_redirect(pool):
+                        print(f"   🚫 Bare-name variant is a redirect source, "
+                              f"skipped: '{var}'")
+                        continue
+                    pool.sort(key=lambda c: (-c[1], -c[2], c[0]))
+                    hits = [(uri, final) for uri, _, final in pool[:2]]
+                else:
+                    try:
+                        hits = _sf_lookup(var, k=2) or []
+                    except Exception:
+                        hits = []
                 for local_name, score in hits:
                     uri = f"http://dbpedia.org/resource/{local_name}"
                     if uri in seen:
