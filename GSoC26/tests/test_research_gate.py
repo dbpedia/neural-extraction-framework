@@ -1,6 +1,10 @@
 """Offline tests: every emitted triple goes through the SPARQL gate, including
-one whose Judge verdict was a RE_SEARCH that could not change the query
-(no network, no LLM, no Redis).
+one whose Judge verdict was a RE_SEARCH that could not change the query.
+
+The LLM, the surface index and the SPARQL endpoint are stubbed, so no API key,
+index or store is needed. As with the other tests here, importing the pipeline
+loads the sentence-embedding model (downloaded once on first use) and runs its
+usual Redis start-up probe.
 
 Before the fix, that path turned RE_SEARCH into APPROVED after the gate block
 had already run, so the triple was emitted without any KB check.
