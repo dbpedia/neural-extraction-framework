@@ -112,9 +112,30 @@ See [`GSoC26/deploy/DEPLOY.md`](GSoC26/deploy/DEPLOY.md). In short, three
 containers (Redis index, oxigraph store, pipeline API) behind one endpoint.
 Before starting the stack:
 
-1. Put the data snapshots in `deploy/data/` (`dump.rdb` + `oxigraph/`),
-   published on the DBpedia Databus (links in DEPLOY.md).
-2. Set `OPENROUTER_API_KEY` in `.env`.
+1. Get the data snapshots into `GSoC26/deploy/data/` (`dump.rdb` +
+   `oxigraph/`). **They are not published yet** — DEPLOY.md still lists
+   placeholder Databus URIs ("artifact URIs added on release"), so there
+   are no download links to give. Until the maintainers publish them,
+   build them yourself or copy them from a machine that has them:
+   - **Redis index (`dump.rdb`):** build it from the public DBpedia
+     dumps — `GSoC26/scripts/download_dumps.py` (resolves the latest
+     Databus release of `labels` / `redirects` / `disambiguations`,
+     lang=en), then `build_index.py`, then `export_index.py` /
+     `import_index.py` into a local Redis (see `GSoC26/docs/RUNBOOK.md`
+     §2, ~10 min import); copy the resulting `dump.rdb` (Redis `SAVE`)
+     into `GSoC26/deploy/data/`.
+   - **Oxigraph store (`oxigraph/`):** no published snapshot and no
+     load script in the repo — the GSoC 2026 build script (`load.sh`)
+     was kept on the contributor's build host only. Rebuilding it means
+     bulk-loading the nine dumps listed in
+     `GSoC26/docs/REPRODUCIBILITY.md` (§"Local SPARQL store") into
+     oxigraph yourself. Publishing the snapshots (or the load script)
+     is a maintainer task.
+   The prebuilt pipeline image
+   (`ghcr.io/nakulsingh156/neural-extraction-framework:v2.0`, see
+   DEPLOY.md) covers the pipeline container only — it does not include
+   the data snapshots.
+2. Set `OPENROUTER_API_KEY` in `GSoC26/deploy/.env`.
 
 Then start the stack — run `./setup.sh` once to seed the Docker volumes:
 
