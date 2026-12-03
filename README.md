@@ -82,14 +82,28 @@ cd GSoC25_H  # Example: Hindi Chapter
 
 ## 🎓 Project Structure
 
-Each GSoC directory typically contains:
+```text
+neural-extraction-framework/
+├── GSoC26/      — NEF 2.0, the current pipeline (LLM + local index + SPARQL gate). Start here.
+├── GSoC26_H/    — Hindi chapter: neural relational triple extraction (2026)
+├── GSoC25/      — English IE pipeline (2025)
+├── GSoC25_H/    — Hindi IE pipeline (2025)
+├── GSoC24/      — Language-model integration and pipeline optimization (2024)
+├── GSoC24_H/    — Hindi relation extraction pipeline (2024)
+├── GSoC23/      — Relation extraction, coreference, NER, entity linking (2023)
+├── GSoC22/      — First neural extraction framework: KG from text with NLP (2022)
+├── GSoC21/      — Causal relation classifier (2021)
+├── README.md
+└── requirements.txt
+```
 
-- `README.md` - Project-specific documentation
-- `src/` - Source code and implementations
-- `data/` - Datasets and benchmarks
-- `models/` - Trained models or model configurations
-- `notebooks/` - Jupyter notebooks for experiments
-- `requirements.txt` - Python dependencies
+Folders are named by GSoC year; the `_H` suffix marks the Hindi pipeline
+(no suffix means English — see Supported Languages above). Each folder has
+its own README with its setup, but layouts differ by year — `GSoC26/` has
+`src/`, `tests/`, `deploy/`, `docs/` and `scripts/`, while `GSoC21/` is
+flat numbered scripts — so check the folder's README rather than assuming
+a common layout. Most folders have a `requirements.txt`; `GSoC22/` and
+`GSoC26/` do not.
 
 ---
 
