@@ -35,5 +35,5 @@ def extract(req: ExtractRequest):
             status_code=503,
             detail="OPENROUTER_API_KEY is not configured — set it in deploy/.env and restart.",
         )
-    results = pl.extract_all_triples(req.text)
-    return {"triples": results}
+    results = pl.extract_all_triples(req.text, verbose=False)
+    return {"triples": results["triples"]}

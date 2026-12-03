@@ -672,6 +672,14 @@ class GraphState(TypedDict):
     literal_predicates: Optional[set]
     predicate_ranges: Optional[Dict]
     quote_hints: Optional[Dict]
+    # ── issue #78: SPARQL-gate tier that accepted this triple (Node 4). Must
+    # be declared: LangGraph drops node-returned keys that are not in the
+    # state schema, so without this the tier never reaches
+    # extract_all_triples and every triple reads as faithful-unverified
+    # even when the gate ran an exact ASK. Verified 2026-12-03: a probe
+    # graph returning gate_tier="tier1" with the key undeclared invoked
+    # fine but returned gate_tier=None (langgraph 1.2.24).
+    gate_tier: Optional[str]
 
 
 class PreprocessedSentence(BaseModel):
@@ -1521,7 +1529,7 @@ def node_3_math_engine(state: GraphState):
 # ================================================================================
 # 5. SPARQL VERIFICATION GATE & NODE 4: THE DIAGNOSTIC JUDGE
 # ================================================================================
-def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
+def verify_override_schema(sub_uri, pred_uri, obj_uri, rule, tier_out=None):
     """
     Two-tier gate:
       Tier 1 — exact triple ASK. Strongest possible verification.
@@ -1531,7 +1539,29 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
     verified" — which was false. Nothing about domain/range was checked there.
     That misleading message is why the wrong `dbo:serves` predicate on the
     Amsterdam row appeared to pass a schema check. Message now honest.
+
+    Returns True / "INVERTED" / "OBJ_MISSING" / False exactly as before.
+    When `tier_out` (a dict) is given, the accepting gate tier is recorded
+    in `tier_out["tier"]` so callers can report it (issue #78 — the /extract
+    response's per-triple `status` field):
+      "tier1"            exact triple ASK verified in DBpedia
+      "tier1-inverted"   inverted ASK verified; triple swapped to the stored
+                         direction, so it is exact-verified too
+      "tier1.6-inverted" range-membership heuristic swapped the direction;
+                         NOT an ASK verification
+      "tier1.5"          entities connected under some predicate; our
+                         predicate itself unverified
+      "tier2"            both URIs exist (faithful mode / relation gate off)
+      "index-gap"        object absent from the store but present in the
+                         surface-form index; accepted as unverified
+      "unknown"          SPARQL endpoint unreachable; failed open
+      "literal-demoted"  object demoted to a quoted literal (OBJ_MISSING)
+      "rejected"         gate blocked the triple
     """
+    def _record_tier(name):
+        if tier_out is not None:
+            tier_out["tier"] = name
+
     print("   🔎 SPARQL GATE: Validating Triple & URI Integrity...")
     try:
         r = requests.get(
@@ -1541,6 +1571,7 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
         )
         if r.status_code == 200 and r.json().get('boolean'):
             print("   ✅ SPARQL GATE [Tier 1]: Exact Triple verified in DBpedia!")
+            _record_tier("tier1")
             return True
     except Exception:
         pass
@@ -1581,6 +1612,7 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
             and _ask(f"ASK {{ <{obj_uri}> <{pred_uri}> <{sub_uri}> }}")):
         print("   🔄 SPARQL GATE: triple verified in the INVERTED direction — "
               "our subject/object order contradicts DBpedia's.")
+        _record_tier("tier1-inverted")
         return "INVERTED"
 
     # --- TIER 1.6: range-membership direction check ---
@@ -1610,6 +1642,7 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
             if _sub_in is True:
                 print(f"   🔄 SPARQL GATE [Tier 1.6]: object is NOT in range "
                       f"{_range_types} but subject IS — triple is backwards.")
+                _record_tier("tier1.6-inverted")
                 return "INVERTED"
 
     print("   ⚠️ Exact triple not found. Checking for ANY relation between the entities...")
@@ -1621,6 +1654,7 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
     if ENFORCE_RELATION_GATE and check_any_relation(sub_uri, obj_uri):
         print("   ✅ SPARQL GATE [Tier 1.5]: Entities ARE connected in DBpedia under some")
         print("      predicate. Accepted as NOVEL EXTRACTION (our predicate not itself verified).")
+        _record_tier("tier1.5")
         return True
 
     def check_uri(uri):
@@ -1671,12 +1705,14 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
               "cannot verify URIs.")
         print("      Failing OPEN: accepting as UNVERIFIED rather than discarding "
               "a possibly-correct triple.")
+        _record_tier("unknown")
         return True
 
     if not ENFORCE_RELATION_GATE:
         # Ablation escape hatch: reproduces v9's permissive behaviour on demand.
         if sub_exists and obj_exists:
             print("   ✅ SPARQL GATE [Tier 2 / relation gate DISABLED]: Both URIs exist.")
+            _record_tier("tier2")
             return True
 
     if sub_exists and obj_exists:
@@ -1689,6 +1725,7 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
             print("   ✅ SPARQL GATE [Tier 2 / FAITHFUL MODE]: Both entities real, predicate")
             print("      valid, but DBpedia has no edge. Accepted as UNVERIFIED extraction")
             print("      (the sentence asserts it; the benchmark scores sentence-fidelity).")
+            _record_tier("tier2")
             return True
 
         # Strict / KB-completion mode: v9 RETURNED TRUE HERE, which is why
@@ -1697,6 +1734,7 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
         print("   🛑 SPARQL GATE BLOCKED [Tier 2]: Both URIs are real, but they have NO")
         print("      relationship in DBpedia. This is the hallucination signature")
         print("      (e.g. John Cleese + Amazon rainforest). REJECTED.")
+        _record_tier("rejected")
         return False
 
     # OBJECT-ONLY MISS: the subject is real but the object URI has no triples in
@@ -1726,13 +1764,16 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
             print("   ✅ SPARQL GATE: object missing from the LOCAL STORE but present "
                   "in the sf index — store coverage gap, not a fake URI. "
                   "Accepted as UNVERIFIED.")
+            _record_tier("index-gap")
             return True
         print("   🔁 SPARQL GATE: subject is real but the object URI does not exist "
               "in the store — demoting object to a quoted literal instead of rejecting.")
+        _record_tier("literal-demoted")
         return "OBJ_MISSING"
 
     print(f"   🛑 SPARQL GATE BLOCKED: Dead/hallucinated URI "
           f"(subject_exists={sub_exists}, object_exists={obj_exists}).")
+    _record_tier("rejected")
     return False
 
 
@@ -2081,6 +2122,7 @@ def node_4_judge(state: GraphState):
     # RE_SEARCH with the SAME queries as a default, so the repeat-guard below would
     # otherwise see "identical queries" and approve a triple the gate just refused.
     gate_rejected = False
+    gate_tier = None  # issue #78: SPARQL-gate tier that accepted this triple
     if v_status in ["APPROVED", "OVERRIDE"]:
         # LITERAL OBJECTS bypass the URI-pair gate: there is no object URI to
         # verify and no edge to check. A datatype triple like
@@ -2089,10 +2131,15 @@ def node_4_judge(state: GraphState):
         # real DatatypeProperty. Accept it as-is.
         if rank_1_obj_is_literal and v_status == "APPROVED":
             print("   🔢 Literal-object triple — skipping URI/relation gate (nothing to resolve).")
+            gate_tier = "literal"
         else:
             uris = re.findall(r'<(.*?)>', final_triple_str)
             if len(uris) == 3:
-                gate_result = verify_override_schema(uris[0], uris[1], uris[2], rule)
+                tier_out = {}
+                gate_result = verify_override_schema(uris[0], uris[1], uris[2], rule, tier_out)
+                # Every gate return path records a tier; "unknown" is the honest
+                # fallback if a path ever forgets to.
+                gate_tier = tier_out.get("tier") or "unknown"
                 if gate_result == "INVERTED":
                     # DBpedia stores this fact the other way round — swap so the
                     # emitted triple follows the ontology direction.
@@ -2303,7 +2350,8 @@ def node_4_judge(state: GraphState):
         "final_triple": final_triple_str,
         "retry_count": current_retry + 1,
         "math_weights": new_weights,
-        "suggested_predicate": suggested_pred
+        "suggested_predicate": suggested_pred,
+        "gate_tier": gate_tier,
     }
 
     if v_status == "RE_SEARCH":
@@ -2689,6 +2737,17 @@ def _canonicalize_comma_compound(name, raw_mention):
     return name
 
 
+# Issue #78 — gate tier -> /extract `status`. Only an exact-triple ASK (or its
+# direction-swapped equivalent) counts as `verified`; every other accepted
+# tier is faithful to the sentence but unverified against DBpedia.
+_VERIFIED_TIERS = frozenset({"tier1", "tier1-inverted"})
+
+
+def _gate_status(gate_tier):
+    """Map a SPARQL-gate tier to the documented /extract status value."""
+    return "verified" if gate_tier in _VERIFIED_TIERS else "faithful-unverified"
+
+
 def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=None,
                         predicate_ranges=None, quote_hints=None, predicate_aliases=None,
                         value_formats=None, fewshot_examples=None, verbose=True):
@@ -2707,9 +2766,14 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
             "sub": "Abilene_Regional_Airport",   # Text2KGBench surface form
             "rel": "cityServed",
             "obj": "Abilene,_Texas"  or  '"1913-01-01"',
-            "kept": bool
+            "kept": bool,
+            "gate_tier": "tier1" | "tier1.5" | "tier2" | ...  # SPARQL-gate tier
+            "identity_changed": bool  # emitted (sub,obj) differ from the
+                        # URIs the gate checked (post-gate restore) -> the
+                        # triple is faithful-unverified even at tier1
           } ],
-        "triples": [ {"sub","rel","obj"}, ... ]             # the KEPT ones, benchmark format
+        "triples": [ {"sub","rel","obj","status"}, ... ]    # the KEPT ones;
+                        # status is "verified" | "faithful-unverified"
       }
     """
     if verbose:
@@ -2768,10 +2832,12 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
         except Exception as e:
             print(f"   🔴 Triple {i} crashed: {str(e)[:120]}")
             results.append({"raw": t, "status": "ERROR", "final_triple": "",
-                            "sub": "", "rel": "", "obj": "", "kept": False})
+                            "sub": "", "rel": "", "obj": "", "kept": False,
+                            "gate_tier": None, "identity_changed": False})
             continue
 
         status = out.get("validation_status", "")
+        gate_tier = out.get("gate_tier")
         final = out.get("final_triple", "") or ""
         uris = re.findall(r'<(.*?)>', final)
 
@@ -2839,8 +2905,22 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                                                   str(t.get("object", "")))
                     obj = _canonicalize_comma_compound(obj, t.get("object", ""))
 
+        # Issue #78 review: the gate verified the URIs in `uris`, but the
+        # restores above can change the emitted identity (redirect form ->
+        # mention form, comma-compound -> canonical target). A triple whose
+        # identity changed is NOT the triple the gate checked, so it must
+        # not keep a "verified" status even when the tier says tier1.
+        # (Literal objects are exempt: the gate never checked a URI for
+        # them, and their tier already maps to faithful-unverified.)
+        identity_changed = False
+        if kept and not literal_match and len(uris) == 3:
+            identity_changed = (sub != _local_name(uris[0])
+                                or obj != _local_name(uris[2]))
+
         results.append({"raw": t, "status": status, "final_triple": final,
-                        "sub": sub, "rel": rel, "obj": obj, "kept": kept})
+                        "sub": sub, "rel": rel, "obj": obj, "kept": kept,
+                        "gate_tier": gate_tier,
+                        "identity_changed": identity_changed})
 
     # ── BUG B FIX: DEDUPE ─────────────────────────────────────────────────────
     # Observed on "Trane, whose products include HVAC, was founded in La Crosse,
@@ -2888,13 +2968,19 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                 print(f"   ⚠️ Duplicate dropped: ({r['sub']}, {r['rel']}, {r['obj']})")
             continue
         seen.add(key)
-        triples.append({"sub": r["sub"], "rel": r["rel"], "obj": r["obj"]})
+        # A triple whose identity changed after the gate checked it
+        # (redirect restore, comma-compound canonicalisation) is not the
+        # verified triple — downgrade even when the tier says tier1.
+        _status = ("faithful-unverified" if r.get("identity_changed")
+                   else _gate_status(r["gate_tier"]))
+        triples.append({"sub": r["sub"], "rel": r["rel"], "obj": r["obj"],
+                        "status": _status})
 
     if verbose:
         print("\n" + "=" * 78)
         print(f"KEPT {len(triples)}/{len(extracted)} triple(s):")
         for tr in triples:
-            print(f"   ({tr['sub']}, {tr['rel']}, {tr['obj']})")
+            print(f"   ({tr['sub']}, {tr['rel']}, {tr['obj']}) [{tr['status']}]")
         dropped = [r for r in results if not r["kept"]]
         for r in dropped:
             print(f"   ✗ dropped [{r['status']}]: {r['raw']['subject']} | "
