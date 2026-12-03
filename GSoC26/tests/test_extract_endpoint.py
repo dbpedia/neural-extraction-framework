@@ -7,6 +7,14 @@ Covers:
      ("verified" / "faithful-unverified").
   3. POST /extract returns {"triples": [{sub, rel, obj, status}, ...]} — a
      LIST, not the full pipeline dict — and stays quiet (verbose=False).
+  4. GraphState declares `gate_tier`: a real StateGraph probe shows an
+     undeclared node-returned key is silently dropped by LangGraph, so
+     the tier would never reach extract_all_triples (CodeRabbit review
+     of PR #87, confirmed 2026-12-03 on langgraph 1.2.24).
+  5. Post-gate identity change downgrades the status: when a restore
+     rewrites the emitted subject/object away from the URIs the gate
+     checked (e.g. redirect -> mention form), the triple is
+     faithful-unverified even at tier1 (CodeRabbit review of PR #87).
 
 No network, no LLM, no Redis: SPARQL answers, the surface-form index and
 the triple graph are all stubbed. The sentence-transformer model still
@@ -28,6 +36,7 @@ import autonomous_pipeline_v13 as pl
 import surface_index
 import serve
 from fastapi.testclient import TestClient
+from langgraph.graph import StateGraph, END
 
 SUB = "http://dbpedia.org/resource/SUBJ_ENTITY"
 PRED = "http://dbpedia.org/ontology/somePred"
@@ -120,6 +129,37 @@ finally:
     pl.requests.get = _orig_get
 check("no tier_out still returns True", _no_tier_verdict, True)
 
+print("== GraphState declares gate_tier (PR #87 review) ==")
+check("gate_tier in GraphState annotations",
+      "gate_tier" in pl.GraphState.__annotations__, True)
+
+
+def _minimal_state():
+    return {"original_sentence": "s", "sentence": "s",
+            "raw_subject": "", "raw_predicate": "", "raw_object": "",
+            "subject_candidates": [], "object_candidates": [],
+            "scored_subjects": [], "scored_objects": [], "top_5_triples": [],
+            "validation_status": "", "final_triple": None,
+            "feedback_instruction": None, "retry_count": 0,
+            "math_weights": None, "suggested_predicate": None,
+            "best_triple_so_far": None, "best_score_so_far": None,
+            "origin_subject": None, "origin_object": None,
+            "extracted_triples": None}
+
+
+def _tier_node(state):
+    return {"validation_status": "APPROVED",
+            "final_triple": "<x> <y> <z>", "retry_count": 1,
+            "gate_tier": "tier1"}
+
+
+_probe = StateGraph(pl.GraphState)
+_probe.add_node("n", _tier_node)
+_probe.set_entry_point("n")
+_probe.add_edge("n", END)
+check("real StateGraph preserves node-returned gate_tier",
+      _probe.compile().invoke(_minimal_state()).get("gate_tier"), "tier1")
+
 print("== _gate_status mapping ==")
 check("tier1 -> verified", pl._gate_status("tier1"), "verified")
 check("tier1-inverted -> verified", pl._gate_status("tier1-inverted"), "verified")
@@ -144,7 +184,7 @@ class _FakeGraph:
         return dict(self.payload)
 
 
-def run_endpoint(extracted, gate_tier):
+def run_endpoint(extracted, gate_tier, final_triple=None):
     """POST /extract with stubbed Nodes 0/1 and stubbed triple graph."""
     orig_n0, orig_n1, orig_graph = (
         pl.node_0_preprocessor, pl.node_1_extractor, pl.compiled_triple_graph)
@@ -152,9 +192,10 @@ def run_endpoint(extracted, gate_tier):
     pl.node_1_extractor = lambda st: {"extracted_triples": extracted}
     pl.compiled_triple_graph = _FakeGraph({
         "validation_status": "APPROVED",
-        "final_triple": "<http://dbpedia.org/resource/Berlin> "
-                        "<http://dbpedia.org/ontology/capital> "
-                        "<http://dbpedia.org/resource/Germany>",
+        "final_triple": final_triple or (
+            "<http://dbpedia.org/resource/Berlin> "
+            "<http://dbpedia.org/ontology/capital> "
+            "<http://dbpedia.org/resource/Germany>"),
         "gate_tier": gate_tier,
         "scored_objects": [],
     })
@@ -188,6 +229,51 @@ check("tier2 triple -> faithful-unverified",
 
 status, body, out = run_endpoint([], "tier1")
 check("empty extraction -> empty list", (status, body), (200, {"triples": []}))
+
+print("== Post-gate identity change downgrades status (PR #87 review) ==")
+# The gate checked <Abraham_Ribicoff>; the middle-initial restore rewrites
+# the emitted subject to Abraham_A._Ribicoff — a different URI the gate
+# never checked — so the triple must NOT read as verified at tier1.
+RIBICOFF = ("<http://dbpedia.org/resource/Abraham_Ribicoff> "
+            "<http://dbpedia.org/ontology/birthPlace> "
+            "<http://dbpedia.org/resource/New_York>")
+rib = [{"subject": "Abraham A. Ribicoff", "predicate": "birthPlace",
+        "object": "New York"}]
+status, body, out = run_endpoint(rib, "tier1", RIBICOFF)
+check("tier1 + restored middle initial -> faithful-unverified",
+      (status, body),
+      (200, {"triples": [{"sub": "Abraham_A._Ribicoff", "rel": "birthPlace",
+                          "obj": "New_York",
+                          "status": "faithful-unverified"}]}))
+# Control: same checked URIs, no restore fires -> verified stands.
+rib_plain = [{"subject": "Abraham Ribicoff", "predicate": "birthPlace",
+              "object": "New York"}]
+status, body, out = run_endpoint(rib_plain, "tier1", RIBICOFF)
+check("tier1 + unchanged identity -> verified",
+      (status, body),
+      (200, {"triples": [{"sub": "Abraham_Ribicoff", "rel": "birthPlace",
+                          "obj": "New_York", "status": "verified"}]}))
+# The results entry keeps the recorded tier (for the Databus/RDF export)
+# and flags the identity change, so downstream consumers can tell the
+# downgrade apart from a genuinely unverified gate result.
+orig_n0, orig_n1, orig_graph = (
+    pl.node_0_preprocessor, pl.node_1_extractor, pl.compiled_triple_graph)
+pl.node_0_preprocessor = lambda st: {"sentence": st["sentence"]}
+pl.node_1_extractor = lambda st: {"extracted_triples": rib}
+pl.compiled_triple_graph = _FakeGraph({
+    "validation_status": "APPROVED", "final_triple": RIBICOFF,
+    "gate_tier": "tier1", "scored_objects": [],
+})
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        _full = pl.extract_all_triples("Abraham A. Ribicoff was born in "
+                                       "New York.", verbose=False)
+finally:
+    pl.node_0_preprocessor, pl.node_1_extractor = orig_n0, orig_n1
+    pl.compiled_triple_graph = orig_graph
+check("results entry keeps tier1 + flags identity_changed",
+      (_full["results"][0]["gate_tier"],
+       _full["results"][0]["identity_changed"]), ("tier1", True))
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)
