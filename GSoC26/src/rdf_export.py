@@ -12,7 +12,9 @@ change if the maintainers prefer otherwise):
    (``<base>#sentence=N``). The fact triple lives in its sentence graph;
    per-triple provenance (verification status, gate tier) lives in a
    single ``<base>#provenance`` graph as triples about a deterministic
-   triple node (``urn:nef:triple:<sha1>``). RDF-star was not used: N-Quads
+   node (``urn:nef:triple:<sha1>``) — one node per (sentence graph,
+   triple) occurrence, so the same fact in two sentences gets two
+   nodes with their own statuses. RDF-star was not used: N-Quads
    keeps the fact graphs clean for Databus consumers.
 2. Sentence ID: ``<base>#sentence=N`` where N is the record's
    ``sentence_id``/``id`` when present, else its 1-based position in the
@@ -66,6 +68,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -154,6 +157,12 @@ def load_ontology(path):
             if prev is None:
                 props[name] = entry
                 continue
+            # A name already marked ambiguous stays ambiguous: a third
+            # declaration must not read prev["is_datatype"] / prev["uri"]
+            # off the {"ambiguous": True} marker (KeyError) — skip any
+            # further merging for that name.
+            if prev.get("ambiguous"):
+                continue
             # Same local name on several URIs: class-scoped sub-properties
             # (dbo:Stream/dischargeAverage) of one top-level property.
             # Prefer the top-level declaration; if the declarations ever
@@ -186,6 +195,9 @@ _GYEARMONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _GYEAR_RE = re.compile(r"^\d{4}$")
 _INT_RE = re.compile(r"^[+-]?\d+$")
 _DECIMAL_RE = re.compile(r"^[+-]?\d+\.\d+$")
+# Float/double lexical form, including scientific notation ("1e6",
+# "1.5e-3", ".5e2"). NOT valid for xsd:decimal, which has no exponent.
+_FLOAT_RE = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
 _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?"
                           r"(\.\d+)?(Z|[+-]\d{2}:\d{2})?$")
 
@@ -193,6 +205,29 @@ _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?"
 def _is_valid_date(value):
     try:
         datetime.date(*map(int, value.split("-")))
+        return True
+    except ValueError:
+        return False
+
+
+def _is_valid_year_month(value):
+    """"YYYY-MM" with a real month (01-12); the regex alone accepts 13-99."""
+    try:
+        _year, month = map(int, value.split("-"))
+        return 1 <= month <= 12
+    except ValueError:
+        return False
+
+
+def _is_valid_datetime(value):
+    """Full calendar + clock check for an xsd:dateTime lexical form.
+
+    The shape regex accepts e.g. "2026-02-30T25:00:00" — fromisoformat
+    rejects the impossible day/hour (and a bad month, minute, second,
+    or UTC offset), so invalid values fall back to a plain string.
+    """
+    try:
+        datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
         return True
     except ValueError:
         return False
@@ -210,18 +245,18 @@ def _typed_literal(value, range_iri):
     if range_iri == xsd + "date":
         if _DATE_RE.match(value) and _is_valid_date(value):
             return Literal(value, datatype=XSD.date), "xsd:date", False
-        if _GYEARMONTH_RE.match(value):
+        if _GYEARMONTH_RE.match(value) and _is_valid_year_month(value):
             return Literal(value, datatype=XSD.gYearMonth), "xsd:gYearMonth", False
         if _GYEAR_RE.match(value):
             return Literal(value, datatype=XSD.gYear), "xsd:gYear", False
     elif range_iri == xsd + "gYearMonth":
-        if _GYEARMONTH_RE.match(value):
+        if _GYEARMONTH_RE.match(value) and _is_valid_year_month(value):
             return Literal(value, datatype=XSD.gYearMonth), "xsd:gYearMonth", False
     elif range_iri == xsd + "gYear":
         if _GYEAR_RE.match(value):
             return Literal(value, datatype=XSD.gYear), "xsd:gYear", False
     elif range_iri == xsd + "dateTime":
-        if _DATETIME_RE.match(value):
+        if _DATETIME_RE.match(value) and _is_valid_datetime(value):
             return Literal(value, datatype=XSD.dateTime), "xsd:dateTime", False
     elif range_iri in (xsd + "integer", xsd + "long", xsd + "int",
                        xsd + "short", xsd + "byte",
@@ -229,10 +264,14 @@ def _typed_literal(value, range_iri):
         if _INT_RE.match(value):
             return Literal(value, datatype=XSD.integer), "xsd:integer", False
     elif range_iri in (xsd + "decimal", xsd + "double", xsd + "float"):
-        if _DECIMAL_RE.match(value) or _INT_RE.match(value):
-            dt = XSD.decimal if range_iri == xsd + "decimal" else XSD.double
-            label = "xsd:decimal" if range_iri == xsd + "decimal" else "xsd:double"
-            return Literal(value, datatype=dt), label, False
+        if range_iri == xsd + "decimal":
+            # xsd:decimal has no exponent form: "1e6" is NOT a valid
+            # decimal lexical form, so it falls back to a plain string.
+            if _DECIMAL_RE.match(value) or _INT_RE.match(value):
+                return Literal(value, datatype=XSD.decimal), "xsd:decimal", False
+        elif _FLOAT_RE.match(value):
+            # float/double accept scientific notation ("1e6", "1.5e-3").
+            return Literal(value, datatype=XSD.double), "xsd:double", False
     elif range_iri == xsd + "boolean":
         if value in ("true", "false", "1", "0"):
             return Literal(value, datatype=XSD.boolean), "xsd:boolean", False
@@ -242,7 +281,7 @@ def _typed_literal(value, range_iri):
         # No range info: type by shape alone.
         if _DATE_RE.match(value) and _is_valid_date(value):
             return Literal(value, datatype=XSD.date), "xsd:date", False
-        if _GYEARMONTH_RE.match(value):
+        if _GYEARMONTH_RE.match(value) and _is_valid_year_month(value):
             return Literal(value, datatype=XSD.gYearMonth), "xsd:gYearMonth", False
         if _GYEAR_RE.match(value):
             return Literal(value, datatype=XSD.gYear), "xsd:gYear", False
@@ -250,6 +289,8 @@ def _typed_literal(value, range_iri):
             return Literal(value, datatype=XSD.integer), "xsd:integer", False
         if _DECIMAL_RE.match(value):
             return Literal(value, datatype=XSD.decimal), "xsd:decimal", False
+        if _FLOAT_RE.match(value):
+            return Literal(value, datatype=XSD.double), "xsd:double", False
         return Literal(value), "xsd:string", False
     # Range is a class IRI (or an unhandled datatype) on a datatype
     # property: contradictory metadata — keep the value as a plain literal.
@@ -345,7 +386,11 @@ def _pipeline_output(record):
         if isinstance(raw_source, str) and raw_source.startswith(
                 ("http://", "https://")):
             source = raw_source
-        sid = record.get("sentence_id") or record.get("id")
+        sid = record.get("sentence_id")
+        if sid is None:
+            # NB: 0 is a valid sentence ID — do not use `or` here, it
+            # would discard it and fall back to the positional number.
+            sid = record.get("id")
         out = record.get("output", record)
         if isinstance(out, dict) and isinstance(out.get("triples"), dict):
             return out["triples"], source, sid
@@ -363,7 +408,12 @@ def export_record(record, ontology, graph_base=DEFAULT_GRAPH_BASE,
     """
     pipe, source, sid = _pipeline_output(record)
     base = source or graph_base
-    graph_iri = URIRef(f"{base}#sentence={sid if sid is not None else sentence_no}")
+    # Percent-encode the sentence ID before interpolation: an ID with a
+    # space (e.g. "chapter 1") would otherwise produce an IRI that
+    # N-Quads serialization rejects, aborting the whole export.
+    # Ordinary IDs (alphanumerics, "-", "_") pass through unchanged.
+    sid_text = str(sid if sid is not None else sentence_no)
+    graph_iri = URIRef(f"{base}#sentence={_encode_iri_part(sid_text, structural=True)}")
     prov_graph = URIRef(f"{graph_base}#provenance")
     graph = rdflib.Dataset()
 
@@ -401,10 +451,15 @@ def export_record(record, ontology, graph_base=DEFAULT_GRAPH_BASE,
             if fell_back:
                 stats["literals_by_datatype"]["datatype_fallback"] = \
                     stats["literals_by_datatype"].get("datatype_fallback", 0) + 1
-        # Provenance: one node per fact triple, in the provenance graph.
+        # Provenance: one node per (sentence graph, triple) occurrence,
+        # in the provenance graph. The sentence graph is part of the
+        # hash: without it, the same fact in two sentences would share
+        # one node, and a consumer could not tell which verification
+        # status belongs to which sentence.
         status, gate_tier = triple_status(triple, results_by_key)
         node_iri = "urn:nef:triple:" + hashlib.sha1(
-            f"{subj.n3()} {pred.n3()} {obj.n3()}".encode("utf-8")).hexdigest()
+            f"{graph_iri.n3()} {subj.n3()} {pred.n3()} {obj.n3()}".encode(
+                "utf-8")).hexdigest()
         node = URIRef(node_iri)
         graph.add((node, RDF.type, NEF.ExtractedTriple, prov_graph))
         graph.add((node, NEF.verificationStatus, Literal(status), prov_graph))
@@ -450,6 +505,18 @@ def iter_records(path):
             yield {"__bad_line__": lineno}
 
 
+def _same_file(a, b):
+    """True when two paths identify the same file.
+
+    os.path.samefile covers symlinks and hard links when both paths
+    exist; when the output does not exist yet, compare resolved paths.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return Path(a).resolve() == Path(b).resolve()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Export NEF 2.0 pipeline output to RDF (N-Quads).")
@@ -467,6 +534,15 @@ def main(argv=None):
     parser.add_argument("--no-provenance", action="store_true",
                         help="omit the provenance graph")
     args = parser.parse_args(argv)
+
+    if args.output and _same_file(args.input, args.output):
+        # Opening the output truncates it before iter_records reads the
+        # input, so -o <input> would erase the pipeline output and then
+        # report 0 records. Refuse before touching either file.
+        print(f"rdf_export: error: output {args.output} is the same file "
+              f"as input {args.input}; refusing to overwrite the input",
+              file=sys.stderr)
+        return 2
 
     if args.no_ontology:
         ontology, n_props = {}, 0
