@@ -15,9 +15,14 @@ Covers:
      rewrites the emitted subject/object away from the URIs the gate
      checked (e.g. redirect -> mention form), the triple is
      faithful-unverified even at tier1 (CodeRabbit review of PR #87).
+  6. The pipeline's import-time Redis auto-boot is stubbed before the
+     import (CodeRabbit review of PR #87, 2026-12-03): importing the
+     module in this offline test cannot start a redis-server process
+     that would outlive the run.
 
 No network, no LLM, no Redis: SPARQL answers, the surface-form index and
-the triple graph are all stubbed. The sentence-transformer model still
+the triple graph are all stubbed, and the import-time Redis auto-boot is
+stubbed too (see below). The sentence-transformer model still
 loads at import (cached).
 
 Run:  USE_TF=0 HF_HUB_OFFLINE=1 PYTHONPATH=../src:../deploy python3 test_extract_endpoint.py
@@ -25,6 +30,7 @@ Run:  USE_TF=0 HF_HUB_OFFLINE=1 PYTHONPATH=../src:../deploy python3 test_extract
 import contextlib
 import io
 import os
+import subprocess
 import sys
 from unittest import mock
 
@@ -32,7 +38,20 @@ os.environ.setdefault("USE_TF", "0")
 os.environ.setdefault("OPENROUTER_API_KEY", "dummy")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-import autonomous_pipeline_v13 as pl
+# The pipeline probes Redis at import time and, when nothing answers on
+# localhost, launches `redis-server` via subprocess.Popen — keeping no
+# handle, so the server would outlive the test run (CodeRabbit review of
+# PR #87, 2026-12-03). Stub Popen before the import so this offline test
+# can neither start a server nor contact one; the stub records the
+# attempt so the check below can prove the auto-boot path was
+# intercepted. `serve` re-imports the pipeline, but it is already in
+# sys.modules by then, so the import-time probe runs exactly once, here.
+_popen_patch = mock.patch("subprocess.Popen")
+_mock_popen = _popen_patch.start()
+try:
+    import autonomous_pipeline_v13 as pl
+finally:
+    _popen_patch.stop()
 import surface_index
 import serve
 from fastapi.testclient import TestClient
@@ -103,6 +122,16 @@ def check(name, got, want):
     results.append(ok)
     print(f"  {'PASS' if ok else 'FAIL'}  {name}: got {got!r}, want {want!r}")
 
+
+print("== Import-time Redis auto-boot is stubbed (PR #87 review) ==")
+check("no live Redis in the offline test", pl.REDIS_AVAILABLE, False)
+if _mock_popen.call_args_list:
+    check("auto-boot Popen intercepted (redis-server, first probe port)",
+          _mock_popen.call_args_list[0].args[0],
+          ["redis-server", "--port", str(pl.REDIS_PORTS[0]),
+           "--bind", "127.0.0.1"])
+else:
+    print("  (note: auto-boot path not reached — no Popen call recorded)")
 
 print("== Gate tier recording (return values unchanged) ==")
 check("tier1 exact ASK", run_gate([(EXACT, True)]), (True, "tier1"))
