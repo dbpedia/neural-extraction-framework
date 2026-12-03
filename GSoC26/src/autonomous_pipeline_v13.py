@@ -672,6 +672,14 @@ class GraphState(TypedDict):
     literal_predicates: Optional[set]
     predicate_ranges: Optional[Dict]
     quote_hints: Optional[Dict]
+    # ── issue #78: SPARQL-gate tier that accepted this triple (Node 4). Must
+    # be declared: LangGraph drops node-returned keys that are not in the
+    # state schema, so without this the tier never reaches
+    # extract_all_triples and every triple reads as faithful-unverified
+    # even when the gate ran an exact ASK. Verified 2026-12-03: a probe
+    # graph returning gate_tier="tier1" with the key undeclared invoked
+    # fine but returned gate_tier=None (langgraph 1.2.24).
+    gate_tier: Optional[str]
 
 
 class PreprocessedSentence(BaseModel):
@@ -2760,6 +2768,9 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
             "obj": "Abilene,_Texas"  or  '"1913-01-01"',
             "kept": bool,
             "gate_tier": "tier1" | "tier1.5" | "tier2" | ...  # SPARQL-gate tier
+            "identity_changed": bool  # emitted (sub,obj) differ from the
+                        # URIs the gate checked (post-gate restore) -> the
+                        # triple is faithful-unverified even at tier1
           } ],
         "triples": [ {"sub","rel","obj","status"}, ... ]    # the KEPT ones;
                         # status is "verified" | "faithful-unverified"
@@ -2822,7 +2833,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
             print(f"   🔴 Triple {i} crashed: {str(e)[:120]}")
             results.append({"raw": t, "status": "ERROR", "final_triple": "",
                             "sub": "", "rel": "", "obj": "", "kept": False,
-                            "gate_tier": None})
+                            "gate_tier": None, "identity_changed": False})
             continue
 
         status = out.get("validation_status", "")
@@ -2894,9 +2905,22 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                                                   str(t.get("object", "")))
                     obj = _canonicalize_comma_compound(obj, t.get("object", ""))
 
+        # Issue #78 review: the gate verified the URIs in `uris`, but the
+        # restores above can change the emitted identity (redirect form ->
+        # mention form, comma-compound -> canonical target). A triple whose
+        # identity changed is NOT the triple the gate checked, so it must
+        # not keep a "verified" status even when the tier says tier1.
+        # (Literal objects are exempt: the gate never checked a URI for
+        # them, and their tier already maps to faithful-unverified.)
+        identity_changed = False
+        if kept and not literal_match and len(uris) == 3:
+            identity_changed = (sub != _local_name(uris[0])
+                                or obj != _local_name(uris[2]))
+
         results.append({"raw": t, "status": status, "final_triple": final,
                         "sub": sub, "rel": rel, "obj": obj, "kept": kept,
-                        "gate_tier": gate_tier})
+                        "gate_tier": gate_tier,
+                        "identity_changed": identity_changed})
 
     # ── BUG B FIX: DEDUPE ─────────────────────────────────────────────────────
     # Observed on "Trane, whose products include HVAC, was founded in La Crosse,
@@ -2944,8 +2968,13 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                 print(f"   ⚠️ Duplicate dropped: ({r['sub']}, {r['rel']}, {r['obj']})")
             continue
         seen.add(key)
+        # A triple whose identity changed after the gate checked it
+        # (redirect restore, comma-compound canonicalisation) is not the
+        # verified triple — downgrade even when the tier says tier1.
+        _status = ("faithful-unverified" if r.get("identity_changed")
+                   else _gate_status(r["gate_tier"]))
         triples.append({"sub": r["sub"], "rel": r["rel"], "obj": r["obj"],
-                        "status": _gate_status(r["gate_tier"])})
+                        "status": _status})
 
     if verbose:
         print("\n" + "=" * 78)
