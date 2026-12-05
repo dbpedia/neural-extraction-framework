@@ -69,6 +69,14 @@ This repository hosts Google Summer of Code (GSoC) projects that advance neural 
 git clone https://github.com/dbpedia/neural-extraction-framework.git
 cd neural-extraction-framework
 
+# Create and activate a virtual environment first, so dependencies
+# do not clash with your system Python
+python3 -m venv venv   # On Windows: python -m venv venv
+source venv/bin/activate   # macOS / Linux
+# Windows Command Prompt: venv\Scripts\activate
+# Windows PowerShell:      venv\Scripts\Activate.ps1
+# Windows Git Bash:        source venv/Scripts/activate
+
 # Navigate to specific GSoC project
 cd GSoC25_H  # Example: Hindi Chapter
 
