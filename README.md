@@ -68,15 +68,37 @@ This repository hosts Google Summer of Code (GSoC) projects that advance neural 
 # Clone the repository
 git clone https://github.com/dbpedia/neural-extraction-framework.git
 cd neural-extraction-framework
+```
 
-# Create and activate a virtual environment first, so dependencies
-# do not clash with your system Python
-python3 -m venv venv   # On Windows: python -m venv venv
-source venv/bin/activate   # macOS / Linux
-# Windows Command Prompt: venv\Scripts\activate
-# Windows PowerShell:      venv\Scripts\Activate.ps1
-# Windows Git Bash:        source venv/Scripts/activate
+Create and activate a virtual environment first, so dependencies do not clash with your system Python. Pick the block for your platform and shell:
 
+**macOS / Linux:**
+```bash
+python3 -m venv venv
+source venv/bin/activate
+```
+
+**Windows Command Prompt:**
+```bat
+python -m venv venv
+venv\Scripts\activate
+```
+
+**Windows PowerShell:**
+```powershell
+python -m venv venv
+venv\Scripts\Activate.ps1
+```
+
+**Windows Git Bash:**
+```bash
+python -m venv venv
+source venv/Scripts/activate
+```
+
+> **Windows PowerShell note:** if `Activate.ps1` is blocked, check the effective policy with `Get-ExecutionPolicy`. If it reports `Restricted`, either allow local scripts for your user account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or use Command Prompt instead. Make sure the environment is active — your prompt shows `(venv)` — before installing packages.
+
+```bash
 # Navigate to specific GSoC project
 cd GSoC25_H  # Example: Hindi Chapter
 
