@@ -96,14 +96,12 @@ python -m venv venv
 source venv/Scripts/activate
 ```
 
-> **Windows PowerShell note:** if `Activate.ps1` is blocked, check the effective policy with `Get-ExecutionPolicy`. If it reports `Restricted`, either allow local scripts for your user account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or use Command Prompt instead. Make sure the environment is active — your prompt shows `(venv)` — before installing packages.
+> **Windows PowerShell note:** if `Activate.ps1` is blocked, check the effective policy with `Get-ExecutionPolicy`. If it reports `Restricted`, either allow local scripts for your user account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or use Command Prompt instead. If the policy still reports `Restricted` after that — for example, a Group Policy set by your organisation overrides it — the policy change cannot help, so use Command Prompt instead. Make sure the environment is active — your prompt shows `(venv)` — before installing packages.
+
+Then navigate to a specific GSoC project — for example, `GSoC25_H` is the Hindi Chapter — and follow its own README for project-specific setup:
 
 ```bash
-# Navigate to specific GSoC project
-cd GSoC25_H  # Example: Hindi Chapter
-
-# Follow project-specific setup
-# Each directory has its own README with detailed instructions
+cd GSoC25_H
 ```
 
 > **Important**: Each GSoC project has unique dependencies and setup requirements. Always refer to the README in the specific project directory.
