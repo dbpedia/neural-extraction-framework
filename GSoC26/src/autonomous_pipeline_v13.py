@@ -182,14 +182,21 @@ EXPECTED_MIN_ONTOLOGY_PROPS = 1150
 BLACKLIST_URI_PATTERNS = ["List_of_", "_(disambiguation)", "filmography", "discography", "Wikipedia:"]
 CONTRADICTION_FLAGS = ["should be", "incorrect", "is wrong", "hijack", "not correct", "invalid"]
 
-# API key: env var first, secure prompt as fallback (interactive shells only —
-# a headless container must fail loudly at call time, not hang on stdin).
+# API key: env var first, secure prompt as fallback. Resolved lazily on the
+# first LLM call (get_openrouter_api_key), so importing this module never
+# blocks on stdin; without a terminal it fails loudly at call time instead.
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY")
-if not OPENROUTER_API_KEY:
-    if sys.stdin.isatty():
+
+
+def get_openrouter_api_key():
+    global OPENROUTER_API_KEY
+    if not OPENROUTER_API_KEY:
+        OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY")
+    if not OPENROUTER_API_KEY and sys.stdin.isatty() and sys.stdout.isatty():
         OPENROUTER_API_KEY = getpass.getpass("Enter your OpenRouter API key (hidden input): ")
-    else:
-        print("⚠️ OPENROUTER_API_KEY not set and no TTY — LLM calls will fail until it is provided.")
+    if not OPENROUTER_API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY is not set. Export it or run interactively.")
+    return OPENROUTER_API_KEY
 
 TARGET_MODEL = os.environ.get("TARGET_MODEL", "meta-llama/llama-3.3-70b-instruct")
 OPENROUTER_BASE_URL = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
@@ -715,7 +722,7 @@ def _make_llm():
     # The 79-run hung because a call never returned; an explicit request_timeout
     # forces it to fail fast so the runner skips that sentence and continues.
     return ChatOpenAI(
-        base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY,
+        base_url=OPENROUTER_BASE_URL, api_key=get_openrouter_api_key(),
         model=TARGET_MODEL, temperature=0, max_retries=1,
         timeout=LLM_TIMEOUT_SECONDS, request_timeout=LLM_TIMEOUT_SECONDS
     )
