@@ -129,6 +129,36 @@ status = {t["rel"]: t["status"] for t in out["triples"]}
 check("alias-remapped triple -> faithful-unverified",
       status.get("musicalArtist"), "faithful-unverified")
 
+class _FixedGraph:
+    def __init__(self, outs): self.calls = iter(outs)
+    def invoke(self, state): return next(self.calls)
+
+# The gate checked a dbpedia.org/property/ predicate; its local name matches the
+# emitted relation, but that is not the ontology fact, so it is not verified.
+PROP_TRIPLE = f"<{SUB}> <http://dbpedia.org/property/artist> <{OBJ}>"
+pl.compiled_triple_graph = _FixedGraph(
+    [{"validation_status": "OVERRIDE", "final_triple": PROP_TRIPLE, "gate_verified": True}])
+pl.node_1_extractor = lambda st: {"extracted_triples": extracted[:1]}
+out = pl.extract_all_triples("The song Mermaid is by the band Train.", verbose=False)
+check("property-namespace predicate -> faithful-unverified",
+      [t["status"] for t in out["triples"]], ["faithful-unverified"])
+
+# An alias-remapped copy (unverified) comes first, then the same triple
+# verified directly: the kept triple must stay verified.
+pl.compiled_triple_graph = _FixedGraph([
+    {"validation_status": "APPROVED", "final_triple": f"<{SUB}> <{O}musicalArtist> <{OBJ}>",
+     "gate_verified": True},
+    {"validation_status": "APPROVED", "final_triple": EXACT, "gate_verified": True},
+])
+pl.node_1_extractor = lambda st: {"extracted_triples": [
+    {"subject": "Mermaid", "predicate": "musicalArtist", "object": "Train"},
+    {"subject": "Mermaid", "predicate": "artist", "object": "Train"}]}
+out = pl.extract_all_triples("The song Mermaid is by the band Train.", verbose=False,
+                             predicate_aliases={"musicalartist": "artist"})
+check("verified duplicate keeps verified status",
+      [(t["rel"], t["status"]) for t in out["triples"]], [("artist", "verified")])
+pl.node_1_extractor = lambda st: {"extracted_triples": extracted}
+
 print("== POST /extract ==")
 import serve
 from fastapi.testclient import TestClient

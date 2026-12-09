@@ -2859,8 +2859,11 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                     obj = _canonicalize_comma_compound(obj, t.get("object", ""))
                     # The gate checked the triple in `uris`; the alias remap and
                     # name fixes above can change it, so only keep "verified"
-                    # when the emitted triple is still that exact fact.
+                    # when the emitted triple is still that exact fact. Local
+                    # names drop the namespace, so also require the gate to have
+                    # checked an ontology predicate, not a dbpedia.org/property/ one.
                     verified = (bool(out.get("gate_verified"))
+                                and uris[1].startswith("http://dbpedia.org/ontology/")
                                 and (sub, rel, obj) == tuple(_local_name(u) for u in uris))
 
         results.append({"raw": t, "status": status, "final_triple": final,
@@ -2903,16 +2906,22 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
             for g in group[1:]:
                 g["kept"] = False
 
-    seen, triples = set(), []
+    seen, triples = {}, []
     for r in results:
         if not r["kept"]:
             continue
         key = (r["sub"].lower(), r["rel"].lower(), r["obj"].lower())
         if key in seen:
+            # Keep the verification when a later copy is the exact same triple
+            # and was verified, so order doesn't decide the status.
+            first = triples[seen[key]]
+            if (r.get("verified")
+                    and (first["sub"], first["rel"], first["obj"]) == (r["sub"], r["rel"], r["obj"])):
+                first["status"] = "verified"
             if verbose:
                 print(f"   ⚠️ Duplicate dropped: ({r['sub']}, {r['rel']}, {r['obj']})")
             continue
-        seen.add(key)
+        seen[key] = len(triples)
         # status: "verified" = the exact fact is already in DBpedia; otherwise the
         # sentence asserts it but DBpedia doesn't (faithfulness principle).
         # The scorer reads only sub/rel/obj, so this does not touch the metric.
