@@ -93,6 +93,32 @@ Each GSoC directory typically contains:
 
 ---
 
+## 🔍 Example Output
+
+Given the input sentence:
+
+> Józef Franciszek Darzyn Ciemiński (Borzyszkowy, 4 August 1867-Winona, 1959) was a Polish-born Roman Catholic priest in Minnesota.
+
+the GSoC26 pipeline extracts triples such as:
+
+```json
+{
+  "subject": "Józef Franciszek Darzyn Ciemiński",
+  "predicate": "birthPlace",
+  "object": "Borzyszkowy"
+}
+```
+
+rendered as N-Triples:
+
+```
+<http://dbpedia.org/resource/Józef_Franciszek_Darzyn_Ciemiński> <http://dbpedia.org/ontology/birthPlace> <http://dbpedia.org/resource/Borzyszkowy>
+```
+
+Full example with all 8 triples from this sentence: [`GSoC26/examples/phase0_results.json`](GSoC26/examples/phase0_results.json). The live service returns the same triples as `{"triples": [{"sub": ..., "rel": ..., "obj": ..., "status": ...}, ...]}` via `POST /extract` (see [`GSoC26/deploy/DEPLOY.md`](GSoC26/deploy/DEPLOY.md)).
+
+---
+
 ### 🤝 Contributing
 We appreciate all contributions! To contribute:
 
@@ -121,6 +147,40 @@ Please ensure your code follows the project's coding standards and includes appr
 - **Slack**: [dbpedia.slack.com](https://dbpedia.slack.com/)
 - **Mailing List**: dbpedia-gsoc@lists.dbpedia.org
 - **Website**: [dbpedia.org](https://www.dbpedia.org/)
+
+---
+
+## 📄 Citation
+
+If you use this framework in your research, please cite the IndIE paper (Findings of IJCNLP-AACL 2023):
+
+```bibtex
+@inproceedings{mishra-etal-2023-indie,
+    title = "{I}nd{IE}: A Multilingual Open Information Extraction Tool For {I}ndic Languages",
+    author = "Mishra, Ritwik  and
+      Singh, Simranjeet  and
+      Shah, Rajiv Ratn  and
+      Kumaraguru, Ponnurangam  and
+      Bhattacharyya, Pushpak",
+    editor = "Park, Jong C.  and
+      Arase, Yuki  and
+      Hu, Baotian  and
+      Lu, Wei  and
+      Wijaya, Derry  and
+      Purwarianti, Ayu  and
+      Krisnadhi, Adila Alfa",
+    booktitle = "Findings of the {A}ssociation for {C}omputational {L}inguistics: {IJCNLP}-{AACL} 2023 (Findings)",
+    month = nov,
+    year = "2023",
+    address = "Nusa Dua, Bali",
+    publisher = "Association for Computational Linguistics",
+    url = "https://aclanthology.org/2023.findings-ijcnlp.28/",
+    doi = "10.18653/v1/2023.findings-ijcnlp.28",
+    pages = "312--326"
+}
+```
+
+Paper: https://aclanthology.org/2023.findings-ijcnlp.28/
 
 ---
 
