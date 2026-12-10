@@ -28,6 +28,21 @@ class _OfflineEmbedder:
 
 sentence_transformers.SentenceTransformer = _OfflineEmbedder   # before the pipeline import
 
+
+import redis
+
+
+class _NoRedis:
+    """Every connection attempt fails, so the pipeline import never talks to a real Redis."""
+    def __init__(self, *args, **kwargs): pass
+    def ping(self):
+        raise redis.exceptions.ConnectionError("Redis is stubbed out in this test")
+
+
+redis.Redis = _NoRedis
+# A non-local host makes the pipeline skip its redis-server auto-boot on import.
+os.environ["REDIS_HOST"] = "redis-disabled-in-tests"
+
 import autonomous_pipeline_v13 as pl
 from langgraph.graph import StateGraph, END
 
