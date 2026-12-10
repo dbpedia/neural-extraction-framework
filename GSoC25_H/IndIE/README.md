@@ -2,7 +2,7 @@
 
 This is the code for the paper titled "IndIE: A Multilingual Open Information Extraction Tool For Indic Languages" accepted in the Findings of IJCNLP-AACL 2023.
 
-You can check out the live deployment of the IndIE [here](http://103.25.231.59:80).
+> Note: the live demo previously linked here (`http://103.25.231.59:80`) no longer responds, so the link was removed.
 
 ## Installation
 
@@ -65,7 +65,33 @@ where ```0``` is your GPU ID. The code also runs in absence of GPU but takes a l
 
 ## Citation
 
-```Will be updated```
+```bibtex
+@inproceedings{mishra-etal-2023-indie,
+    title = "{I}nd{IE}: A Multilingual Open Information Extraction Tool For {I}ndic Languages",
+    author = "Mishra, Ritwik  and
+      Singh, Simranjeet  and
+      Shah, Rajiv Ratn  and
+      Kumaraguru, Ponnurangam  and
+      Bhattacharyya, Pushpak",
+    editor = "Park, Jong C.  and
+      Arase, Yuki  and
+      Hu, Baotian  and
+      Lu, Wei  and
+      Wijaya, Derry  and
+      Purwarianti, Ayu  and
+      Krisnadhi, Adila Alfa",
+    booktitle = "Findings of the {A}ssociation for {C}omputational {L}inguistics: {IJCNLP}-{AACL} 2023 (Findings)",
+    month = nov,
+    year = "2023",
+    address = "Nusa Dua, Bali",
+    publisher = "Association for Computational Linguistics",
+    url = "https://aclanthology.org/2023.findings-ijcnlp.28/",
+    doi = "10.18653/v1/2023.findings-ijcnlp.28",
+    pages = "312--326"
+}
+```
+
+Paper: https://aclanthology.org/2023.findings-ijcnlp.28/
 
 
 ## Workflow for GSoC25_H
