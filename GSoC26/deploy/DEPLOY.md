@@ -46,9 +46,11 @@ curl -X POST localhost:8000/extract \
   -d '{"text": "The song Mermaid is by the band Train."}'
 ```
 
-Every returned triple carries its verification status — `verified` (the fact
-exists in DBpedia) or faithful-unverified (asserted by the sentence but absent
-from DBpedia) — so consumers can filter by trust level.
+The response is `{"triples": {...}}`, where the value is the pipeline result
+dict: the kept triples are in `triples.triples` (each `{"sub", "rel", "obj"}`),
+and `triples.results` lists every candidate — including dropped ones — with
+its `status` (e.g. `APPROVED`, `OVERRIDE`, `REJECTED_BY_SPARQL`), so
+consumers can filter by trust level.
 
 ## Choosing the LLM
 
