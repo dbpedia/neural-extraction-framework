@@ -3,10 +3,14 @@
 Wraps the frozen pipeline's extract_all_triples() behind one HTTP call:
 
     POST /extract   {"text": "The song Mermaid is by the band Train."}
-    → {"triples": [{"sub": ..., "rel": ..., "obj": ..., "status": ...}, ...]}
+    → {"triples": {"sentence": ..., "processed": ..., "extracted": [...],
+                   "results": [...], "triples": [{"sub": ..., "rel": ...,
+                   "obj": ...}, ...]}}
 
-Every triple carries its verification status (verified / faithful-unverified),
-so downstream users can filter by trust level.
+The endpoint returns extract_all_triples()'s result dict under "triples":
+the kept triples are in triples.triples, and triples.results lists every
+candidate (including dropped ones) with its status, so downstream users
+can filter by trust level.
 """
 import os
 
