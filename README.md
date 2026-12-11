@@ -112,10 +112,10 @@ the GSoC26 pipeline extracts triples such as:
 rendered as N-Triples:
 
 ```
-<http://dbpedia.org/resource/Józef_Franciszek_Darzyn_Ciemiński> <http://dbpedia.org/ontology/birthPlace> <http://dbpedia.org/resource/Borzyszkowy>
+<http://dbpedia.org/resource/Józef_Franciszek_Darzyn_Ciemiński> <http://dbpedia.org/ontology/birthPlace> <http://dbpedia.org/resource/Borzyszkowy> .
 ```
 
-Full example with all 8 triples from this sentence: [`GSoC26/examples/phase0_results.json`](GSoC26/examples/phase0_results.json). The live service returns the same triples as `{"triples": [{"sub": ..., "rel": ..., "obj": ..., "status": ...}, ...]}` via `POST /extract` (see [`GSoC26/deploy/DEPLOY.md`](GSoC26/deploy/DEPLOY.md)).
+Full example with all 8 triples from this sentence: [`GSoC26/examples/phase0_results.json`](GSoC26/examples/phase0_results.json). The live service returns the pipeline result under `triples` via `POST /extract`: `{"triples": {"triples": [{"sub": ..., "rel": ..., "obj": ...}, ...], "results": [...]}}`, where `triples.triples` holds the kept triples and `triples.results` lists every candidate (including dropped ones) with its `status` (see [`GSoC26/deploy/DEPLOY.md`](GSoC26/deploy/DEPLOY.md)).
 
 ---
 
