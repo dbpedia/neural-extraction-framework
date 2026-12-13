@@ -637,8 +637,10 @@ def learn_value_formats(domain_slug):
 
       {pid: {"unit": "kilometres" | None,   # gold writes "V (unit)" for this pid
              "float0": True | False,        # gold writes integers with a ".0"
-             "date_style": "english"|"iso"}} # gold keeps "30 March 2007" verbatim
+             "date_style": "english"|"iso", # gold keeps "30 March 2007" verbatim
                                              # vs converts to "2007-03-30"
+             "year_style": "bare"|"padded"}} # *Year pid: gold writes "1987"
+                                             # vs "1987-01-01"
 
     Why: celestialbody (and meanoftransportation etc.) gold writes value
     literals as "6603633000.0 (kilometres)" / "2.0 (gramPerCubicCentimetres)".
@@ -665,6 +667,11 @@ def learn_value_formats(domain_slug):
     _ENG_DATE = _re.compile(
         rf'^(?:\d{{1,2}}\s+{_MON}\s+\d{{4}}|{_MON}\s+\d{{1,2}},?\s+\d{{4}}|'
         rf'{_MON},?\s+\d{{4}})$', _re.I)
+    # YEAR STYLE: *Year predicates (xsd:gYear in the DBpedia ontology) are
+    # gold-written as a bare year "1987" in 76/83 train triples across all 19
+    # domains; only some 19_film pids pad to "1987-01-01". Learned per pid
+    # instead of padding every *Year value.
+    yearshape = collections.defaultdict(lambda: [0, 0])  # [bare, padded]
     path = f"{BENCH}/train/ont_{domain_slug}_train.jsonl"
     try:
         for line in open(path):
@@ -684,6 +691,11 @@ def learn_value_formats(domain_slug):
                     dateshape[t["rel"]][0] += 1
                 elif _re.fullmatch(r'\d{4}-\d{2}-\d{2}', v):
                     dateshape[t["rel"]][1] += 1
+                if str(t["rel"]).endswith("Year"):
+                    if _re.fullmatch(r'\d{1,4}', v):
+                        yearshape[t["rel"]][0] += 1
+                    elif _re.fullmatch(r'\d{4}-01-01', v):
+                        yearshape[t["rel"]][1] += 1
     except FileNotFoundError:
         return {}
     out = {}
@@ -698,6 +710,9 @@ def learn_value_formats(domain_slug):
     for pid, (eng, iso) in dateshape.items():
         if eng or iso:
             out.setdefault(pid, {})["date_style"] = "english" if eng >= iso else "iso"
+    for pid, (bare, padded) in yearshape.items():
+        if bare or padded:
+            out.setdefault(pid, {})["year_style"] = "padded" if padded > bare else "bare"
     return out
 
 
