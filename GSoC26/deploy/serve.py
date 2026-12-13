@@ -30,7 +30,9 @@ def health():
 
 @app.post("/extract")
 def extract(req: ExtractRequest):
-    if not pl.OPENROUTER_API_KEY:
+    # Same lookup as pl.get_openrouter_api_key() (cached value, then env), but
+    # without its getpass fallback: a request handler must never prompt.
+    if not (pl.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")):
         raise HTTPException(
             status_code=503,
             detail="OPENROUTER_API_KEY is not configured — set it in deploy/.env and restart.",
