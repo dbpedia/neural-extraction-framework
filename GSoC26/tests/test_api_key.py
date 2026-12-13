@@ -101,7 +101,9 @@ def test_import_does_not_prompt_on_a_terminal():
                     out += os.read(master, 4096)
                 except OSError:
                     break
-        if proc.poll() is None:
+        try:
+            proc.wait(timeout=max(0, deadline - time.time()))
+        except subprocess.TimeoutExpired:
             proc.kill()
             pytest.fail("import blocked (still running after 300s)")
         while True:
