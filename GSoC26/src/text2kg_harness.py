@@ -636,6 +636,8 @@ def learn_value_formats(domain_slug):
     Learn, from the TRAIN split only, per-predicate VALUE formatting conventions:
 
       {pid: {"unit": "kilometres" | None,   # gold writes "V (unit)" for this pid
+             "unit_bare": True,             # gold sometimes writes "V (unit)",
+                                            # but mostly the bare number
              "float0": True | False,        # gold writes integers with a ".0"
              "date_style": "english"|"iso"}} # gold keeps "30 March 2007" verbatim
                                              # vs converts to "2007-03-30"
@@ -647,6 +649,13 @@ def learn_value_formats(domain_slug):
 
     A unit is learned only when it is CONSISTENT: >= 80% of the pid's
     parenthesized train values use the same unit string, with >= 2 examples.
+    It must also be at least as common as the bare-number form of the same pid:
+    8_celestialbody orbitalPeriod is written "V (days)" for 6 distinct facts
+    and as a bare number for 8, so gold mostly has no unit there. Such pids get
+    "unit_bare" instead: strip the sentence's unit words, append nothing.
+    The two forms are compared over distinct (subject, value) facts, because
+    WebNLG repeats one fact across many sentences (16_city populationDensity:
+    13 "(unit)" vs 39 bare triples, but 8 vs 2 distinct facts).
     float0 is learned when every bare numeric train value for the pid ends in
     ".0". Never reads the test/ground-truth split.
     """
@@ -654,6 +663,9 @@ def learn_value_formats(domain_slug):
     import collections
     import re as _re
     units = collections.defaultdict(collections.Counter)
+    # Distinct (subject, value) facts per pid, for the unit-vs-bare comparison.
+    unit_facts = collections.defaultdict(lambda: collections.defaultdict(set))
+    bare_facts = collections.defaultdict(set)
     numeric = collections.defaultdict(lambda: [0, 0])   # [with .0, bare int]
     # DATE STYLE (2026-08-04): the same value can be gold-written two ways —
     # building keeps "30 March 2007" VERBATIM (train: 18 quoted / 0 converted)
@@ -675,7 +687,10 @@ def learn_value_formats(domain_slug):
                 m = _re.match(r'^([\d.]+)\s*\(([^)]+)\)$', v.replace('_', ' '))
                 if m:
                     units[t["rel"]][m.group(2).strip()] += 1
+                    unit_facts[t["rel"]][m.group(2).strip()].add((t["sub"], v))
                     continue
+                if _re.fullmatch(r'-?\d+(\.\d+)?', v):
+                    bare_facts[t["rel"]].add((t["sub"], v))
                 if _re.fullmatch(r'\d+\.0', v):
                     numeric[t["rel"]][0] += 1
                 elif _re.fullmatch(r'\d+', v):
@@ -691,7 +706,10 @@ def learn_value_formats(domain_slug):
         unit, n = ctr.most_common(1)[0]
         total = sum(ctr.values())
         if n >= 2 and n / total >= 0.8:
-            out.setdefault(pid, {})["unit"] = unit
+            if len(unit_facts[pid][unit]) >= len(bare_facts[pid]):
+                out.setdefault(pid, {})["unit"] = unit
+            else:
+                out.setdefault(pid, {})["unit_bare"] = True
     for pid, (with0, bare) in numeric.items():
         if with0 >= 2 and bare == 0:
             out.setdefault(pid, {})["float0"] = True
