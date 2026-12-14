@@ -95,6 +95,15 @@ def run_domain(slug, limit=None, verbose=False):
         learn_quote_conventions = globals().get("learn_quote_conventions",
                                                 lambda _slug: {})
     quote_hints = learn_quote_conventions(slug)
+    # Value formats (date_style, year_style, ...) learned from the TRAIN split,
+    # same as chunked_runner.py. Without them every *Year literal stays bare,
+    # even for predicates whose train gold pads to YYYY-01-01.
+    try:
+        from text2kg_harness import learn_value_formats
+    except ImportError:
+        learn_value_formats = globals().get("learn_value_formats",
+                                            lambda _slug: {})
+    value_formats = learn_value_formats(slug)
     print(f"\n{'#' * 78}")
     print(f"# DOMAIN {slug}   {len(tests)} sentences   {len(allowed)} allowed predicates")
     print(f"{'#' * 78}")
@@ -110,7 +119,9 @@ def run_domain(slug, limit=None, verbose=False):
             out = extract_all_triples(sent, allowed_predicates=allowed,
                                       literal_predicates=literal_preds,
                                       predicate_ranges=pred_ranges,
-                                      quote_hints=quote_hints, verbose=verbose)
+                                      quote_hints=quote_hints,
+                                      value_formats=value_formats,
+                                      verbose=verbose)
             pred_triples = out["triples"]
         except Exception as e:
             print(f"   🔴 {sid} crashed: {str(e)[:100]}")
