@@ -2627,6 +2627,22 @@ def _local_name(uri_or_text):
 _MONTH_RE = r'(?i)(january|february|march|april|may|june|july|august|september|october|november|december)'
 
 
+def _apply_year_style(v, pid, value_formats):
+    """Bare year under a *Year predicate -> "YYYY-01-01" ONLY when the train
+    split pads that predicate (value_formats[pid]["year_style"] == "padded").
+
+    v14 padded every *Year value from one 19_film example (birthYear "1955" vs
+    gold "1955-01-01"). Across all 19 train splits *Year gold is bare 76/83
+    (xsd:gYear in dbpedia.owl); padding is a 19_film-only convention, so it is
+    learned per predicate. No learned style (deploy / unseen pid) -> bare year.
+    """
+    style = ((value_formats or {}).get(pid) or {}).get("year_style")
+    if (style == "padded" and str(pid).endswith("Year")
+            and re.fullmatch(r'(?:1[6-9]|20)\d{2}', v)):
+        return f"{v}-01-01"
+    return v
+
+
 def _route_unresolved_value(raw, pid, quote_hints, value_formats):
     """VALUE-SHAPE EXEMPTION from the "unresolved -> always quote" rule.
 
@@ -2641,12 +2657,11 @@ def _route_unresolved_value(raw, pid, quote_hints, value_formats):
     "Faversham, Kent, England"-style objects).
     """
     v = str(raw).strip().strip('"').strip()
-    # v14: bare year under a *Year predicate -> gold's date form (19_film #39:
-    # birthYear "1955" vs gold "1955-01-01"); currency-prefixed number -> bare
-    # numeric ("£282,838"/"$30955" vs gold 282838.0/30955.0), then the normal
-    # number branch formats it.
-    if re.fullmatch(r'(?:1[6-9]|20)\d{2}', v) and str(pid).endswith("Year"):
-        v = f"{v}-01-01"
+    # Bare year under a *Year predicate -> padded only where train pads it
+    # (_apply_year_style); currency-prefixed number -> bare numeric
+    # ("£282,838"/"$30955" vs gold 282838.0/30955.0), then the normal number
+    # branch formats it.
+    v = _apply_year_style(v, pid, value_formats)
     _cur = re.fullmatch(r'[\$£€]\s*([\d,]+(?:\.\d+)?)', v)
     if _cur:
         v = _cur.group(1)
@@ -2798,10 +2813,9 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                 _rng = (predicate_ranges or {}).get(rel, "")
                 _qh = (quote_hints or {}).get(rel)
                 _lv = literal_match.group(3).strip()
-                # v14: same year/currency pre-normalisation as
+                # Same year/currency pre-normalisation as
                 # _route_unresolved_value — datatype-path literals need it too.
-                if re.fullmatch(r'(?:1[6-9]|20)\d{2}', _lv) and rel.endswith("Year"):
-                    _lv = f"{_lv}-01-01"
+                _lv = _apply_year_style(_lv, rel, value_formats)
                 _cur = re.fullmatch(r'[\$£€]\s*([\d,]+(?:\.\d+)?)', _lv)
                 if _cur:
                     _lv = _cur.group(1)
