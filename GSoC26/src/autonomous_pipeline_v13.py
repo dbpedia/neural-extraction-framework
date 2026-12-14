@@ -2527,12 +2527,14 @@ def _normalize_literal(raw, pid=None, pid_range=None, quote_hint=None, value_for
         if _re.search(r'\([a-zA-Z]', v):
             return v, (quote_hint is True)
         _vf = value_format or {}
-        if _vf.get("unit"):
+        if _vf.get("unit") or _vf.get("unit_bare"):
             # A canonical unit is learned from TRAIN for this pid (e.g.
-            # periapsis -> "kilometres", averageSpeed -> "kilometrePerSeconds").
+            # apoapsis -> "kilometres", averageSpeed -> "kilometrePerSeconds").
             # The sentence's own unit words ("km/s") never match gold's token,
             # so strip any inline unit tail wholesale — the canonical name
-            # replaces it below.
+            # replaces it below. "unit_bare" pids (train mostly writes the bare
+            # number, e.g. orbitalPeriod "360.29 days" -> 360.29) get the same
+            # strip and no unit appended.
             v_clean = _re.sub(r'(?<=[\d.])\s*[A-Za-z][A-Za-z/ .]*$', '', v).strip()
         else:
             v_clean = _re.sub(r'\b(feet|foot|ft|metres|meters|m|kilometres|km|inhabitants|people)\b',
