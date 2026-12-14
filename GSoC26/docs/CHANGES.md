@@ -106,7 +106,9 @@ found two root causes; all fixes validated offline before the rerun.
    still demotes).
 4. **Symmetric-predicate swap guard** — inverted-exact swap disabled for
    dishVariation/associatedBand/etc. (food #52/#53 flips).
-5. **Literal polish** — bare year under `*Year` pids → `YYYY-01-01`;
+5. **Literal polish** — bare year under `*Year` pids → `YYYY-01-01`
+   (narrowed after v14-final, #99: padded only where the train split pads
+   that pid, otherwise a bare year);
    currency-prefixed numbers stripped to numerics ("£282,838" → 282838.0).
 
 Rerun (fresh kernel, 4 domains, ~4.5 h): food 0.4883→0.7066, writtenwork
