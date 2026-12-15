@@ -147,6 +147,7 @@ def run_pipeline(sent, triple, verdicts, sf_entries=None, lookup_docs=None,
 
     saved = (
         pl.USE_LOCAL_INDEX,
+        pl.REDIS_AVAILABLE,
         pl.requests.get,
         pl.verify_override_schema,
         pl._invoke_with_retry,
@@ -154,6 +155,7 @@ def run_pipeline(sent, triple, verdicts, sf_entries=None, lookup_docs=None,
         pl.node_1_extractor,
     )
     pl.USE_LOCAL_INDEX = not bool(lookup_docs)
+    pl.REDIS_AVAILABLE = False
     pl.requests.get = fake_get
     pl.verify_override_schema = counting_gate
     pl._invoke_with_retry = fake_invoke
@@ -176,6 +178,7 @@ def run_pipeline(sent, triple, verdicts, sf_entries=None, lookup_docs=None,
     finally:
         (
             pl.USE_LOCAL_INDEX,
+            pl.REDIS_AVAILABLE,
             pl.requests.get,
             pl.verify_override_schema,
             pl._invoke_with_retry,
