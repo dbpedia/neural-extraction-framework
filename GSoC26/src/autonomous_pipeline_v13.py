@@ -642,6 +642,7 @@ class GraphState(TypedDict):
     final_triple: Optional[str]
     feedback_instruction: Optional[str]
     retry_count: int
+    research_count: int
     math_weights: Optional[Dict[str, float]]
     suggested_predicate: Optional[str]
     # RE_SEARCH rollback: v9 always kept the LAST retry, even when it was worse.
@@ -1740,6 +1741,7 @@ def node_4_judge(state: GraphState):
     print("\n--- [NODE 4] CONVENING THE STRICT DIAGNOSTIC JUDGE PANEL ---")
     parser = JsonOutputParser(pydantic_object=JudgeDecisionSchema)
     current_retry = state.get("retry_count", 0)
+    current_research = state.get("research_count", 0)
 
     if not state.get("top_5_triples"):
         return {"validation_status": "API_FAILURE", "retry_count": current_retry + 1}
@@ -1755,6 +1757,10 @@ def node_4_judge(state: GraphState):
     # so the "override" silently fell through to Rank 1. The Judge would write
     # "Donald Trump won the election" and the pipeline emitted Hillary Clinton.
     is_final_attempt = current_retry >= 2
+    # Track RE_SEARCH budget separately from total retries so an earlier
+    # ADJUST_PREDICATE/ADJUST_MATH does not starve RE_SEARCH, and never emit a
+    # dead-end RE_SEARCH once the RE_SEARCH budget is spent.
+    can_research = (current_retry < 2) and (current_research < MAX_RESEARCH_PER_TRIPLE)
 
     evaluation_deck = (
         f"Original Sentence: {state['original_sentence']}\n"
@@ -1803,6 +1809,12 @@ def node_4_judge(state: GraphState):
             "explain in feedback_instruction. Do NOT use \"UNRESOLVED\" merely because\n"
             "the sentence is false or absurd — extract it faithfully and let the gate\n"
             "reject it.\n"
+        )
+    elif not can_research:
+        evaluation_deck += (
+            f"\n⚠️ RE_SEARCH LIMIT REACHED ({current_research}/{MAX_RESEARCH_PER_TRIPLE}).\n"
+            "RE_SEARCH is unavailable for this triple. Choose APPROVED, ADJUST_MATH,\n"
+            "ADJUST_PREDICATE, or OVERRIDE with explicit full DBpedia URIs.\n"
         )
 
     # NEW: Few-shot examples. The Judge was previously the ONLY node making a
@@ -1926,14 +1938,11 @@ def node_4_judge(state: GraphState):
     v_status = verdict.get('status', 'APPROVED')
     v_feedback = verdict.get('feedback_instruction', 'Fallback approval.')
 
-    # BUG A FIX (part 3): if the Judge still tries to loop on the final attempt,
-    # don't silently relabel its RE_SEARCH verdict as OVERRIDE (that produced an
-    # empty winning_triple_string and a fall-through to Rank 1). Ask it ONE more
-    # time with an unambiguous instruction, so the override URIs actually exist.
-    if is_final_attempt and v_status in ["RE_SEARCH", "ADJUST_MATH", "ADJUST_PREDICATE"]:
-        print(f"   ⚠️ Judge chose {v_status} on the final attempt. Re-asking for explicit OVERRIDE URIs...")
+    def _request_forced_override(forbidden_status, reason_line):
+        """Re-ask the Judge once for explicit OVERRIDE URIs when looping is disallowed."""
+        nonlocal verdict, v_feedback
         forced_deck = evaluation_deck + (
-            f"\n\n❌ You returned '{v_status}', which is FORBIDDEN on the final attempt.\n"
+            f"\n\n❌ You returned '{forbidden_status}', {reason_line}\n"
             f"Your own reasoning was: \"{v_feedback}\"\n"
             f"Now ACT on that reasoning: output status='OVERRIDE' and put the correct\n"
             f"full DBpedia URIs in winning_triple_string. Nothing else is acceptable.\n"
@@ -1949,6 +1958,14 @@ def node_4_judge(state: GraphState):
             # Loud, not silent: v9 hid this behind a cheerful OVERRIDE banner.
             print("   🔴 Judge FAILED to supply override URIs. Falling back to Rank 1 — "
                   "this triple is NOT LLM-verified.")
+
+    # BUG A FIX (part 3): if the Judge still tries to loop on the final attempt,
+    # don't silently relabel its RE_SEARCH verdict as OVERRIDE (that produced an
+    # empty winning_triple_string and a fall-through to Rank 1). Ask it ONE more
+    # time with an unambiguous instruction, so the override URIs actually exist.
+    if is_final_attempt and v_status in ["RE_SEARCH", "ADJUST_MATH", "ADJUST_PREDICATE"]:
+        print(f"   ⚠️ Judge chose {v_status} on the final attempt. Re-asking for explicit OVERRIDE URIs...")
+        _request_forced_override(v_status, "which is FORBIDDEN on the final attempt.")
         v_status = "OVERRIDE"
 
     # FIX 3: coerce to "" (state.get can return None) and guard the null-predicate loop.
@@ -1970,7 +1987,19 @@ def node_4_judge(state: GraphState):
         print("      exist in dbpedia.owl. Rejecting the invented predicate and keeping the")
         print("      math-derived one.")
         suggested_pred = ""
-        v_status = "APPROVED" if is_final_attempt else "RE_SEARCH"
+        v_status = "APPROVED" if (is_final_attempt or not can_research) else "RE_SEARCH"
+
+    # If RE_SEARCH is requested after MAX_RESEARCH_PER_TRIPLE is already spent,
+    # escalate cleanly to OVERRIDE (which runs Entity Lock + SPARQL gate) instead
+    # of returning a dead-end RE_SEARCH that autonomous_router silently drops.
+    if v_status == "RE_SEARCH" and not can_research:
+        print(f"   ⚠️ RE_SEARCH budget exhausted ({current_research}/{MAX_RESEARCH_PER_TRIPLE}). "
+              "Re-asking for explicit OVERRIDE URIs...")
+        _request_forced_override(
+            "RE_SEARCH",
+            f"which is unavailable because the RE_SEARCH budget ({MAX_RESEARCH_PER_TRIPLE}) is exhausted.",
+        )
+        v_status = "OVERRIDE"
 
     # ── OPTION A GUARD 2: ENTITY LOCK on ADJUST_MATH ──────────────────────────
     # ADJUST_MATH may only move to a different SENSE of the same named entity.
@@ -2109,7 +2138,7 @@ def node_4_judge(state: GraphState):
                     print(f"   🔁 Object demoted to literal: {final_triple_str}")
                 if not gate_result:
                     gate_rejected = True
-                    if current_retry < 2:
+                    if can_research:
                         print("   🛑 SPARQL GATE BLOCKED! Invalid URI. Forcing RE_SEARCH to recover...")
                         v_status = "RE_SEARCH"
                         if not verdict.get('new_subject_query'):
@@ -2121,7 +2150,7 @@ def node_4_judge(state: GraphState):
                         final_triple_str = "Extraction Failed: SPARQL Gate blocked an unverified LLM hallucination."
             else:
                 gate_rejected = True
-                if current_retry < 2:
+                if can_research:
                     print("   🛑 URI FORMAT ERROR! Forcing RE_SEARCH to recover...")
                     v_status = "RE_SEARCH"
                     if not verdict.get('new_subject_query'):
@@ -2166,7 +2195,7 @@ def node_4_judge(state: GraphState):
             # That is a RETRIEVAL failure, not a SCORING failure, so the fix is to
             # go back to Node 2 with the Judge's entity as the query — not back to
             # Node 3 to re-shuffle candidates that don't contain the answer.
-            if t_uri and current_retry < 2:
+            if t_uri and can_research:
                 target_label = re.sub(r'\s*\([^)]*\)\s*$', '',
                                       t_uri.split('/')[-1].replace('_', ' ')).strip()
                 paren = re.search(r'\(([^)]*)\)\s*$', t_uri.split('/')[-1].replace('_', ' '))
@@ -2302,6 +2331,7 @@ def node_4_judge(state: GraphState):
         "feedback_instruction": v_feedback,
         "final_triple": final_triple_str,
         "retry_count": current_retry + 1,
+        "research_count": current_research + (1 if v_status == "RE_SEARCH" else 0),
         "math_weights": new_weights,
         "suggested_predicate": suggested_pred
     }
@@ -2332,13 +2362,16 @@ def autonomous_router(state: GraphState):
     elif status == "REJECTED_UNRESOLVED":
         print("\n🛑 PIPELINE HALTED: entities named in the sentence are not in DBpedia. Breaking loop.")
         return END
-    elif status == "RE_SEARCH" and state["retry_count"] <= MAX_RESEARCH_PER_TRIPLE:
+    elif (status == "RE_SEARCH"
+          and state.get("research_count", 0) <= MAX_RESEARCH_PER_TRIPLE
+          and state["retry_count"] <= 2):
         # RE_SEARCH is the expensive path (full re-fetch + re-score + re-judge) and
         # on the 79-run it fired ~3.6x/sentence, driving the slowdown and the hang.
         # Capping it lower than the ADJUST paths halves the retry storm; most
         # RE_SEARCH that would fire a 2nd/3rd time were drifting anyway.
         print(f"\n🔄 Loop Triggered ({status}): Routing back to [Node 2] "
-              f"(Retry {state['retry_count']}/{MAX_RESEARCH_PER_TRIPLE}).")
+              f"(RE_SEARCH {state.get('research_count', 0)}/{MAX_RESEARCH_PER_TRIPLE}, "
+              f"Retry {state['retry_count']}/2).")
         return "node_2_fetcher"
     elif status in ["ADJUST_MATH", "ADJUST_PREDICATE"] and state["retry_count"] <= 2:
         print(f"\n🔄 Loop Triggered ({status}): Routing back to [Node 3] (Retry {state['retry_count']}/2).")
@@ -2719,7 +2752,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
 
     base = {
         "original_sentence": sentence, "sentence": sentence,
-        "retry_count": 0, "math_weights": None, "suggested_predicate": None,
+        "retry_count": 0, "research_count": 0, "math_weights": None, "suggested_predicate": None,
         "best_triple_so_far": None, "best_score_so_far": None,
         "origin_subject": None, "origin_object": None,
         "extracted_triples": None, "allowed_predicates": allowed_predicates,
@@ -2919,7 +2952,7 @@ def run_pure_math_only(sentence, raw_subject, raw_predicate, raw_object):
         "subject_candidates": [], "object_candidates": [],
         "scored_subjects": [], "scored_objects": [], "top_5_triples": [],
         "validation_status": "", "final_triple": None, "feedback_instruction": None,
-        "retry_count": 0, "math_weights": None, "suggested_predicate": None,
+        "retry_count": 0, "research_count": 0, "math_weights": None, "suggested_predicate": None,
         "best_triple_so_far": None, "best_score_so_far": None,
         # Node 1 is skipped here, so anchor the lock to the injected gold mentions.
         "origin_subject": raw_subject, "origin_object": raw_object,
