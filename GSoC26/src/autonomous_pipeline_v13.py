@@ -1992,26 +1992,19 @@ def node_4_judge(state: GraphState):
 
     new_weights = state.get("math_weights")
 
+    def _format_candidate_triple(triple):
+        """Format a Node-3 candidate triple, preserving bare quoted literals."""
+        obj = triple["object"]
+        if obj.get("is_literal"):
+            return f"<{triple['subject']['uri']}> <{triple['predicate']}> {obj['uri']}", True
+        return f"<{triple['subject']['uri']}> <{triple['predicate']}> <{obj['uri']}>", False
+
     # LITERAL OBJECT: a datatype-predicate object is a quoted literal, not a URI.
     # Build the string so the gate sees only TWO <...> URIs (subject, predicate)
     # and the literal in quotes — and mark it so the gate skips SPARQL entirely.
-    rank_1_obj = rank_1["object"]
-    rank_1_obj_is_literal = bool(rank_1_obj.get("is_literal"))
-    if rank_1_obj_is_literal:
-        rank_1_str = f"<{rank_1['subject']['uri']}> <{rank_1_pred}> {rank_1_obj['uri']}"
-    else:
-        rank_1_str = f"<{rank_1['subject']['uri']}> <{rank_1_pred}> <{rank_1_obj['uri']}>"
+    rank_1_str, rank_1_obj_is_literal = _format_candidate_triple(rank_1)
     override_str = (verdict.get("winning_triple_string") or "").strip()
-
-    # ROLLBACK: if an earlier retry scored better than this one, prefer it.
-    # Guards against RE_SEARCH drifting away from the answer (Ball_python -> John_Cleese).
     best_prev = state.get("best_triple_so_far")
-    if best_prev and v_status in ["APPROVED", "OVERRIDE"]:
-        best_prev_str = (f"<{best_prev['subject']['uri']}> <{best_prev['predicate']}> "
-                         f"<{best_prev['object']['uri']}>")
-        if best_prev_str != rank_1_str and (state.get("best_score_so_far") or 0) > 0:
-            print(f"   ↩️  Rollback available — best scoring attempt was: {best_prev_str}")
-            rank_1_str = best_prev_str
 
     # UNRESOLVED = the sentence's entities cannot be mapped to DBpedia URIs at all.
     # NOT "the sentence is false" and NOT "the sentence is absurd" — those get
@@ -2063,17 +2056,34 @@ def node_4_judge(state: GraphState):
                 print(f"   ✅ Entity lock passed (subject {s_score:.2f}, object {o_score:.2f}) — "
                       f"override stays faithful to the sentence.")
 
-    # FIX 2 (kept): parenthesized. `A or B and not C` parsed as `A or (B and not C)`.
-    if v_status == "APPROVED" or (v_status == "OVERRIDE" and not override_str):
+    # ROLLBACK: applies ONLY when OVERRIDE degenerates to a math fallback
+    # (no distinct valid override_str). Never overwrite a Judge-APPROVED triple
+    # with an earlier attempt the Judge already rejected (which previously
+    # reverted ADJUST_PREDICATE, ADJUST_MATH, and RE_SEARCH fixes), and keep
+    # literal-object formatting and `final_obj_is_literal` in sync.
+    used_rollback = False
+    if v_status == "APPROVED":
         final_triple_str = rank_1_str
+        final_obj_is_literal = rank_1_obj_is_literal
+    elif v_status == "OVERRIDE" and not override_str:
+        final_triple_str = rank_1_str
+        final_obj_is_literal = rank_1_obj_is_literal
+        if best_prev and (state.get("best_score_so_far") or 0) > 0:
+            best_prev_str, best_prev_is_literal = _format_candidate_triple(best_prev)
+            if best_prev_str != rank_1_str:
+                print(f"   ↩️  Rollback applied — best scoring attempt was: {best_prev_str}")
+                final_triple_str = best_prev_str
+                final_obj_is_literal = best_prev_is_literal
+                used_rollback = True
     else:
         final_triple_str = override_str or rank_1_str
+        final_obj_is_literal = (not override_str) and rank_1_obj_is_literal
 
-    # Report when an "OVERRIDE" is really just Rank 1 wearing a hat.
+    # Report when an "OVERRIDE" is really just Rank 1 (or rollback) wearing a hat.
     if v_status == "OVERRIDE":
         if override_str and override_str != rank_1_str:
             print(f"   🧠 OVERRIDE uses the Judge's own knowledge: {final_triple_str}")
-        else:
+        elif not used_rollback:
             print("   ⚠️ OVERRIDE degenerated to Rank 1 (Judge gave no distinct triple).")
 
     # UNIVERSAL SPARQL GATE WITH BOUNCE-BACK
@@ -2086,13 +2096,15 @@ def node_4_judge(state: GraphState):
         # verify and no edge to check. A datatype triple like
         #   <Angola_International_Airport> <runwayLength> "3800"
         # is valid by construction — Node 1 stated the value, the predicate is a
-        # real DatatypeProperty. Accept it as-is.
-        if rank_1_obj_is_literal and v_status == "APPROVED":
+        # real DatatypeProperty. Accept it as-is (both APPROVED and degenerate
+        # OVERRIDE fallbacks to a literal candidate).
+        if final_obj_is_literal:
             print("   🔢 Literal-object triple — skipping URI/relation gate (nothing to resolve).")
         else:
             uris = re.findall(r'<(.*?)>', final_triple_str)
             if len(uris) == 3:
-                gate_result = verify_override_schema(uris[0], uris[1], uris[2], rule)
+                gate_rule = ONTOLOGY_RULES.get(uris[1], rule)
+                gate_result = verify_override_schema(uris[0], uris[1], uris[2], gate_rule)
                 if gate_result == "INVERTED":
                     # DBpedia stores this fact the other way round — swap so the
                     # emitted triple follows the ontology direction.
@@ -2305,6 +2317,13 @@ def node_4_judge(state: GraphState):
         "math_weights": new_weights,
         "suggested_predicate": suggested_pred
     }
+
+    if v_status in ("ADJUST_PREDICATE", "ADJUST_MATH"):
+        # The Judge explicitly rejected the prior predicate or weight vector;
+        # clear rollback state so a superseded predicate or differently-weighted
+        # imposter cannot resurrect on a later degenerate OVERRIDE.
+        return_payload["best_triple_so_far"] = None
+        return_payload["best_score_so_far"] = None
 
     if v_status == "RE_SEARCH":
         if verdict.get('new_subject_query'):
