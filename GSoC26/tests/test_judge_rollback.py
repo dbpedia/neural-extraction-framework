@@ -22,8 +22,10 @@ Bugs covered:
 Run:  cd GSoC26 && USE_TF=0 PYTHONPATH=src python3 tests/test_judge_rollback.py
 """
 import os
+import subprocess
 import sys
 import types
+from unittest import mock
 
 os.environ.setdefault("USE_TF", "0")
 os.environ.setdefault("OPENROUTER_API_KEY", "offline-test")
@@ -43,7 +45,30 @@ def _stub_lookup(mention, k=15):
 _sf.lookup = _stub_lookup
 sys.modules["surface_index"] = _sf
 
-import autonomous_pipeline_v13 as pl
+# Prevent import-time Redis probing and redis-server auto-boot in offline tests.
+_real_popen = subprocess.Popen
+
+
+def _block_redis_server_popen(cmd, *args, **kwargs):
+    prog = cmd[0] if isinstance(cmd, (list, tuple)) and cmd else str(cmd)
+    if "redis-server" in str(prog):
+        raise AssertionError(f"Offline test must not launch redis-server: {cmd!r}")
+    return _real_popen(cmd, *args, **kwargs)
+
+
+_saved_redis_host = os.environ.get("REDIS_HOST")
+os.environ["REDIS_HOST"] = "offline-test.invalid"
+try:
+    with mock.patch("redis.Redis", side_effect=ConnectionError("offline test")), \
+         mock.patch("subprocess.Popen", side_effect=_block_redis_server_popen):
+        import autonomous_pipeline_v13 as pl
+finally:
+    if _saved_redis_host is None:
+        os.environ.pop("REDIS_HOST", None)
+    else:
+        os.environ["REDIS_HOST"] = _saved_redis_host
+
+assert not pl.REDIS_AVAILABLE and pl.redis_client is None, "Offline test must not connect to Redis"
 
 R = "http://dbpedia.org/resource/"
 O = "http://dbpedia.org/ontology/"
