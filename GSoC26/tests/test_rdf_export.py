@@ -389,13 +389,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check("CLI -o <input> exits 2 and leaves the input untouched",
           (proc.returncode, Path(in_path).read_bytes() == before), (2, True))
     link_path = os.path.join(tmp, "link.jsonl")
-    os.symlink(in_path, link_path)
-    proc = subprocess.run(
-        [sys.executable, str(GSoC26 / "src" / "rdf_export.py"),
-         in_path, "-o", link_path],
-        capture_output=True, text=True, cwd=str(GSoC26))
-    check("CLI -o <symlink-to-input> exits 2 and leaves input untouched",
-          (proc.returncode, Path(in_path).read_bytes() == before), (2, True))
+    try:
+        os.symlink(in_path, link_path)
+    except OSError:
+        # Windows without Developer Mode / elevation cannot create
+        # symlinks (WinError 1314) -- skip only this sub-test there.
+        print("  skip CLI -o <symlink-to-input>: symlinks unsupported here")
+    else:
+        proc = subprocess.run(
+            [sys.executable, str(GSoC26 / "src" / "rdf_export.py"),
+             in_path, "-o", link_path],
+            capture_output=True, text=True, cwd=str(GSoC26))
+        check("CLI -o <symlink-to-input> exits 2 and leaves input untouched",
+              (proc.returncode, Path(in_path).read_bytes() == before),
+              (2, True))
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)
