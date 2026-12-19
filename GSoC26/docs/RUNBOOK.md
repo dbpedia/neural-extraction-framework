@@ -107,3 +107,30 @@ the SAME dbpedia.owl on every machine involved.
 Reproduce the Mac's 4_building A/B before the full sweep:
 `USE_LOCAL_INDEX=False` expect ≈0.45–0.48, `True` expect ≈0.50–0.54
 (gpt-5.6-luna; single-run noise is ±0.03 — see CHANGES.md).
+
+## 9. RDF export for the Databus release (offline)
+
+`src/rdf_export.py` turns pipeline output into valid N-Quads — the
+dataset `SCALING_PROPOSAL.md` §6 plans to publish. No LLM, Redis, or
+index needed; it only reads the pipeline's JSON output and
+`data/dbpedia.owl` for predicate ranges.
+
+```bash
+python3 src/rdf_export.py examples/phase0_results.json > out.nq
+# JSONL of pipeline outputs also works; --no-ontology skips range checks
+```
+
+- One named graph per sentence (`<base>#sentence=N`); per-triple
+  provenance (verification status, gate tier) in `<base>#provenance`.
+- Literals are typed from the predicate's `rdfs:range`
+  (`xsd:date`/`gYear`/`integer`/…); a year-only value on an `xsd:date`
+  range becomes `xsd:gYear`.
+- A literal object on an `owl:ObjectProperty` (or `rdf:type`) is
+  skipped and counted — it is not valid RDF for that predicate. A
+  literal whose value does not fit its datatype range is kept as a
+  plain `xsd:string` literal instead of being dropped.
+- A JSON summary (records, emitted, skips by reason) is printed to
+  stderr. On the committed example: 19 kept triples in, 17 emitted,
+  2 skipped (literal `rdf:type`, literal on `dbo:student`).
+
+Tests: `python3 tests/test_rdf_export.py` (30 checks, offline).
