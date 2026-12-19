@@ -29,7 +29,9 @@ WANT = {"_QUAL_KIND_TRIGGERS", "_QUAL_STOPWORDS", "_REDIRECT_TIER",
 
 def load_helpers():
     ns = {"re": re}
-    for node in ast.parse(open(PIPELINE, encoding="utf-8").read()).body:
+    with open(PIPELINE, encoding="utf-8") as f:
+        pipeline_src = f.read()
+    for node in ast.parse(pipeline_src).body:
         if isinstance(node, ast.Assign):
             names = {t.id for t in node.targets if isinstance(t, ast.Name)}
         else:
@@ -149,7 +151,8 @@ def replay():
     assert files, f"no result files under {RESULTS}/"
     for path in files:
         domain = os.path.basename(path)[len("results_"):-len(".json")]
-        domains[domain] = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as f:
+            domains[domain] = json.load(f)
         for idx, row in enumerate(domains[domain]):
             gold_t, pred_t = row.get("gold", []), row.get("pred", [])
             gold, pred = as_set(gold_t), as_set(pred_t)
