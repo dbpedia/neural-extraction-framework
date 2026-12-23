@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 CHUNK_ID    = int(sys.argv[1])
 NUM_WORKERS = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-API_KEY     = sys.argv[3] if len(sys.argv) > 3 else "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"
+API_KEY     = sys.argv[3] if len(sys.argv) > 3 else os.environ["NVIDIA_API_KEY"]
 
 INPUT_FILE  = f"/home/nsingh/wiki_chunk_{CHUNK_ID}.jsonl"
 OUTPUT_FILE = f"/home/nsingh/wiki_chunk_{CHUNK_ID}_scored.jsonl"

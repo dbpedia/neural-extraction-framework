@@ -7,7 +7,7 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 NUM_WORKERS = int(sys.argv[1]) if len(sys.argv) > 1 else 2
-API_KEY     = sys.argv[2] if len(sys.argv) > 2 else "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"
+API_KEY     = sys.argv[2] if len(sys.argv) > 2 else os.environ["NVIDIA_API_KEY"]
 
 WIKI_CHUNKS = [f"/home/nsingh/wiki_chunk_{i}_scored.jsonl" for i in [0, 1, 2]]
 OUTPUT_FILE = "/home/nsingh/wiki_val_coref_resolved.jsonl"

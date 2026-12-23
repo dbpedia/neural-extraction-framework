@@ -1,6 +1,6 @@
 import json, os, time, requests
 
-API_KEY     = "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"
+API_KEY     = os.environ["NVIDIA_API_KEY"]
 API_URL     = "https://integrate.api.nvidia.com/v1/chat/completions"
 HEADERS     = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
 MODEL       = "openai/gpt-oss-120b"

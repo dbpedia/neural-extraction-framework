@@ -28,7 +28,7 @@ import requests
 from sentence_transformers import SentenceTransformer
 
 # ── Config ────────────────────────────────────────────────────
-API_KEY = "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"
+API_KEY = os.environ["NVIDIA_API_KEY"]
 API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 HEADERS = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
 MODEL = "openai/gpt-oss-120b"

@@ -12,6 +12,7 @@ Run:
 """
 
 import json
+import os
 import re
 import time
 import numpy as np
@@ -27,7 +28,7 @@ OUTPUT_FILE = "/home/nsingh/none_retry_results.jsonl"
 TOP_K_FULL = 100   # retrieve up to rank 100
 SKIP_FIRST = 50    # skip ranks 1-50 (already checked, confirmed no match)
 
-API_KEY = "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"
+API_KEY = os.environ["NVIDIA_API_KEY"]
 API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 HEADERS = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
 MODEL = "openai/gpt-oss-120b"
