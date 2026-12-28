@@ -115,7 +115,7 @@ class ExtractionResult:
             return self
 
         # Predicate Placeholder: copula extracted as predicate
-        if raw in HINDI_COPULAS or any(c in raw for c in HINDI_COPULAS):
+        if any(word.strip("।,.?!") in HINDI_COPULAS for word in raw.split()):
             self.error_type = ErrorType.PREDICATE_PLACEHOLDER
             self.error_notes = (
                 f"Copula '{self.pred_predicate}' used as predicate. "
