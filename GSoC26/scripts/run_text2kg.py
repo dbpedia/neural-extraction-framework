@@ -2,8 +2,9 @@
 ================================================================================
 Text2KGBench Runner — v13 multi-triple pipeline vs the official metric
 ================================================================================
-Run AFTER autonomous_pipeline_v13.py in the same session (needs extract_all_triples).
-Also needs text2kg_harness.py alongside it.
+Needs text2kg_harness.py and autonomous_pipeline_v13 (imported from ../src/,
+or already defined in the session). Set OPENROUTER_API_KEY and run from the
+directory that contains dbpedia.owl.
 
     export TEXT2KG_DIR=/path/to/Text2KGBench/data/dbpedia_webnlg
     python3 run_text2kg.py 3_airport          # one domain (79 sentences) — START HERE
@@ -40,22 +41,24 @@ import time
 # functions are already in your namespace. So: try the import, and if it fails,
 # check whether the names are simply already defined before giving up.
 _HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+_SRC = os.path.abspath(os.path.join(_HERE, "..", "src"))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+if os.path.isdir(_SRC) and _SRC not in sys.path:
+    sys.path.append(_SRC)
 
 _NEEDED = ["load_ontology", "load_test", "load_ground_truth", "all_domains",
            "score_sentence", "macro_average"]
-try:
-    from text2kg_harness import (            # noqa: F401
-        load_ontology, load_test, load_ground_truth, all_domains,
-        score_sentence, macro_average,
-    )
-except ModuleNotFoundError:
-    _missing = [n for n in _NEEDED if n not in dir()]
-    if _missing:
+_missing = [n for n in _NEEDED if n not in globals()]
+if _missing:
+    try:
+        import text2kg_harness as _harness
+        for _n in _missing:
+            globals()[_n] = getattr(_harness, _n)
+    except ModuleNotFoundError:
         raise ModuleNotFoundError(
             "Cannot find the harness.\n"
-            f"  Looked for text2kg_harness.py in: {_HERE}\n"
+            f"  Looked for text2kg_harness.py in: {_HERE}, {_SRC}\n"
             f"  Also not already in the namespace (missing: {_missing})\n\n"
             "  FIX — either:\n"
             "    (a) save it as a file:   %%writefile text2kg_harness.py\n"
@@ -63,15 +66,20 @@ except ModuleNotFoundError:
             "    (b) just run the harness cell FIRST — its functions land in the\n"
             "        namespace and this script will use them directly."
         )
+    if len(_missing) < len(_NEEDED):
+        print("📎 Kept harness function(s) already defined in the namespace.")
+else:
     print("📎 Using harness functions already defined in the namespace.")
 
 
-def run_domain(slug, limit=None, verbose=False):
+def run_domain(slug, limit=None, verbose=False, extractor=None):
     """Run every test sentence in one domain. Returns (P, R, F1, rows)."""
     onto = load_ontology(slug)
     tests = load_test(slug)
     gold = load_ground_truth(slug)
-    if limit:
+    if limit is not None:
+        if limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit}")
         tests = tests[:limit]
 
     allowed = onto["pids"]
@@ -89,11 +97,12 @@ def run_domain(slug, limit=None, verbose=False):
     # Quoting convention learned from the TRAIN split only (no test leakage).
     # Tolerate the harness being pasted as a CELL rather than saved to disk:
     # use the namespace function if the file import fails.
-    try:
-        from text2kg_harness import learn_quote_conventions
-    except ImportError:
-        learn_quote_conventions = globals().get("learn_quote_conventions",
-                                                lambda _slug: {})
+    learn_quote_conventions = globals().get("learn_quote_conventions")
+    if learn_quote_conventions is None:
+        try:
+            from text2kg_harness import learn_quote_conventions
+        except ImportError:
+            learn_quote_conventions = lambda _slug: {}
     quote_hints = learn_quote_conventions(slug)
     print(f"\n{'#' * 78}")
     print(f"# DOMAIN {slug}   {len(tests)} sentences   {len(allowed)} allowed predicates")
@@ -102,30 +111,51 @@ def run_domain(slug, limit=None, verbose=False):
     ps, rs, fs, rows = [], [], [], []
     t0 = time.time()
 
+    failures = 0
+    last_err = None
+    if tests and extractor is None:
+        extractor = globals().get("extract_all_triples")
+        if extractor is None:
+            from autonomous_pipeline_v13 import extract_all_triples as extractor
+
     for i, item in enumerate(tests, 1):
         sid, sent = item["id"], item["sent"]
         gold_triples = gold.get(sid, [])
+        row_err = None
 
         try:
-            out = extract_all_triples(sent, allowed_predicates=allowed,
-                                      literal_predicates=literal_preds,
-                                      predicate_ranges=pred_ranges,
-                                      quote_hints=quote_hints, verbose=verbose)
+            out = extractor(sent, allowed_predicates=allowed,
+                            literal_predicates=literal_preds,
+                            predicate_ranges=pred_ranges,
+                            quote_hints=quote_hints, verbose=verbose)
             pred_triples = out["triples"]
         except Exception as e:
+            failures += 1
+            last_err = e
+            row_err = repr(e)
             print(f"   🔴 {sid} crashed: {str(e)[:100]}")
             pred_triples = []
 
         p, r, f = score_sentence(pred_triples, gold_triples)
         ps.append(p); rs.append(r); fs.append(f)
-        rows.append({"id": sid, "sent": sent, "gold": gold_triples,
-                     "pred": pred_triples, "p": p, "r": r, "f1": f})
+        row = {"id": sid, "sent": sent, "gold": gold_triples,
+               "pred": pred_triples, "p": p, "r": r, "f1": f}
+        if row_err is not None:
+            row["error"] = row_err
+        rows.append(row)
 
         elapsed = time.time() - t0
         rate = elapsed / i
         eta = rate * (len(tests) - i)
         print(f"[{i:3d}/{len(tests)}] F1={f:.2f}  pred={len(pred_triples)} gold={len(gold_triples)}  "
               f"({rate:.1f}s/sent, ETA {eta/60:.1f}m)  {sent[:52]}")
+
+    if failures:
+        print(f"   ⚠️ {failures}/{len(tests)} sentence(s) failed in {slug}.")
+        if failures == len(tests):
+            raise RuntimeError(
+                f"All {failures} sentence(s) failed in {slug}; last error: {last_err!r}"
+            ) from last_err
 
     dp = sum(ps) / len(ps) if ps else 0.0
     dr = sum(rs) / len(rs) if rs else 0.0
@@ -136,6 +166,12 @@ def run_domain(slug, limit=None, verbose=False):
 
 def error_analysis(rows):
     """Where the score is actually going. Read this before tuning anything."""
+    if not rows:
+        print("\n" + "=" * 78)
+        print("ERROR ANALYSIS")
+        print("=" * 78)
+        print("  sentences            : 0")
+        return
     n_pred = sum(len(r["pred"]) for r in rows)
     n_gold = sum(len(r["gold"]) for r in rows)
     perfect = sum(1 for r in rows if r["f1"] == 1.0)
@@ -196,7 +232,7 @@ def _in_notebook():
         return False
 
 
-def main(target=None, limit=None):
+def main(target=None, limit=None, extractor=None):
     """
     Run the benchmark.
 
@@ -241,14 +277,17 @@ def main(target=None, limit=None):
     per_domain, all_rows = [], []
 
     for slug in slugs:
-        p, r, f, rows = run_domain(slug, limit=limit)
+        p, r, f, rows = run_domain(slug, limit=limit, extractor=extractor)
         per_domain.append((p, r, f))
         all_rows.extend(rows)
-        try:
-            with open(f"results_{slug}.json", "w") as fh:
-                json.dump(rows, fh, indent=2)
-        except Exception as e:
-            print(f"   (could not save results_{slug}.json: {e})")
+        if rows:
+            try:
+                with open(f"results_{slug}.json", "w") as fh:
+                    json.dump(rows, fh, indent=2)
+            except Exception as e:
+                print(f"   (could not save results_{slug}.json: {e})")
+        else:
+            print(f"   (skipping results_{slug}.json write: no rows)")
 
     mp, mr, mf = macro_average(per_domain)
     print("\n" + "=" * 78)
