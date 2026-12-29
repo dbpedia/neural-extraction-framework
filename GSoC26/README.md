@@ -75,7 +75,7 @@ flowchart LR
 | | |
 |---|---|
 | Benchmark | [Text2KGBench](https://github.com/cenguix/Text2KGBench) `dbpedia_webnlg` (ISWC 2023) — 19 domains, 2,014 sentences, exact-triple metric |
-| **Macro F1** | **0.6317** (frozen tag `v14-final`; per-domain scores in `results/final_clean/`) |
+| **Macro F1** | **0.6317** (frozen tag [`v14-final`](https://github.com/NakulSingh156/dbpedia-neuro-symbolic-extraction/tree/v14-final) in the original repository; per-domain scores in `results/final_clean/`) |
 | Baseline | NEF with GPT-4o: 0.628 (model ~20× the per-token price; ≈$30–35 full-benchmark spend vs our ≈$8–10) |
 | Model | `openai/gpt-5.6-luna` via OpenRouter, temperature 0 — endpoint swappable to any OpenAI-compatible API, incl. local vLLM/Ollama for a 100% offline deployment |
 | Runtime | ~27 s/sentence, full benchmark ~16 h unattended on one 8 GB VPS |
@@ -96,7 +96,7 @@ curl -X POST localhost:8000/extract -H "Content-Type: application/json" \
 ```
 
 **Benchmark reproduction:** `REPRODUCIBILITY.md` has the full recipe;
-`chunked_runner.py` drives per-domain runs with incremental saves.
+`src/chunked_runner.py` drives per-domain runs with incremental saves.
 
 ## Repository layout
 
