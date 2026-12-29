@@ -13,7 +13,7 @@ def classify(predicate):
 
 class TestCopulaCheck(unittest.TestCase):
     def test_copula_is_a_placeholder(self):
-        for predicate in ["है", "था", "था।"]:
+        for predicate in ["है", "था", "था।", "(है)", "है|", "“था”"]:
             with self.subTest(predicate=predicate):
                 self.assertEqual(
                     classify(predicate), ErrorType.PREDICATE_PLACEHOLDER

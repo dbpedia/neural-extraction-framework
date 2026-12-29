@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Optional, List, Dict
 from collections import Counter
 import json
+import string
 
 
 # ─── Error Types ──────────────────────────────────────────────────────────────
@@ -46,6 +47,9 @@ HINDI_COPULAS = {
     "ho", "hoga", "hogi", "raha", "rahi",
     "रहा", "रही", "रहे", "होना", "हो",
 }
+
+# Punctuation that can be attached to a predicate word
+PUNCTUATION = string.punctuation + "।॥…“”‘’"
 
 # Common English function words — signal Language Mixing
 ENGLISH_FUNCTION_WORDS = {
@@ -115,7 +119,7 @@ class ExtractionResult:
             return self
 
         # Predicate Placeholder: copula extracted as predicate
-        if any(word.strip("।,.?!") in HINDI_COPULAS for word in raw.split()):
+        if any(word.strip(PUNCTUATION) in HINDI_COPULAS for word in raw.split()):
             self.error_type = ErrorType.PREDICATE_PLACEHOLDER
             self.error_notes = (
                 f"Copula '{self.pred_predicate}' used as predicate. "
