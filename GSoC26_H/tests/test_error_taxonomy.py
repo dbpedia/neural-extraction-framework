@@ -20,7 +20,7 @@ class TestCopulaCheck(unittest.TestCase):
                 )
 
     def test_copula_letters_inside_a_word_are_not_a_placeholder(self):
-        for predicate in ["की स्थापना", "जन्म स्थान"]:
+        for predicate in ["की स्थापना", "जन्म स्थान", "उन्होंने"]:
             with self.subTest(predicate=predicate):
                 self.assertNotEqual(
                     classify(predicate), ErrorType.PREDICATE_PLACEHOLDER
