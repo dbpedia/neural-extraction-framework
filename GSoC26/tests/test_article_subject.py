@@ -55,6 +55,7 @@ check("no article given", linked("Guy Edward Pearce", PEARCE, None), [])
 check("another name", linked("Pearce", PEARCE, "Guy_Pearce"), ["Pearce"])
 for name, article, text in [
         ("Skarnes", "Skarnes_Station", "Skarnes Station is a railway station in Norway."),
+        ("Par", "Paris", "Paris is a city. Par is a town."),
         ("Toronto", "Sports_in_Toronto", "Toronto is home to several teams."),
         ("India", "2000_Asia_Cup", "India, Pakistan, Sri Lanka and Bangladesh took part."),
         ("Germany", "Tripartite_Pact", "Germany, Italy and Japan signed the pact."),
@@ -81,6 +82,11 @@ for form in ("Robert Smith", "Robert_Smith", "http://dbpedia.org/resource/Robert
     out = pl.extract_all_triples(SMITH, article=form, verbose=False)
     check(f"article={form!r}", [t["sub"] for t in out["triples"]], ["Robert_Smith"])
 check("percent-encoded name", pl._article_name("Beyonc%C3%A9"), "Beyonc\u00e9")
+check("a title with brackets, commas and accents", pl._article_name("Pa Sak, Lamphun (Thaïland)"),
+      "Pa_Sak,_Lamphun_(Thaïland)")
+# The name is written into SPARQL as <http://dbpedia.org/resource/NAME>.
+for bad in ("x>\t}\tSERVICE\t<http://example.org/>\t{", "x%3E%7D", "x\ny", '"Weird Al" Yankovic'):
+    check(f"not usable in a query: {bad!r}", pl._article_name(bad), None)
 check("the graph state declares the key", "article" in pl.GraphState.__annotations__, True)
 
 print(f"\n{sum(results)}/{len(results)} passed")

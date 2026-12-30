@@ -1073,14 +1073,20 @@ def _refers_to_article(mention, article, text):
         rest = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "", title)
         if rest != title and re.search(r"\b(?:in|of|at|on|by|for|and)\b", rest):
             return False
-    return re.match(rf"(?i:{re.escape(name)})[.\"']*\s*(?:{after})", clean(text)) is not None
+    return re.match(rf"(?i:{re.escape(name)})(?!\w)[.\"']*\s*(?:{after})", clean(text)) is not None
 
 
 def _article_name(article):
     """Article title, DBpedia name or resource URI -> name as the index writes it
-    (underscores, percent-encoding decoded, see build_index.py)."""
+    (underscores, percent-encoding decoded, see build_index.py).
+
+    None when the name can't be written as <http://dbpedia.org/resource/NAME> in a
+    SPARQL query; the subject then goes through the index as usual."""
     name = unquote(str(article or "")).strip()
-    return name.rsplit("/resource/", 1)[-1].replace(" ", "_") or None
+    name = name.rsplit("/resource/", 1)[-1].replace(" ", "_")
+    if not name or re.search(r'[\x00-\x20<>"{}|^`\\]', name):
+        return None
+    return name
 
 
 def node_2_fetcher(state: GraphState):
