@@ -3,9 +3,10 @@
 Everything needed to regenerate the reported Text2KGBench (dbpedia_webnlg) numbers.
 
 ## Code
-- **Repository tag:** `v14-final` (commit `bf6bad0`) — the frozen pipeline version; all 19 final domain scores come from this exact code.
-- **Entry point:** `chunked_runner.py` → `chunked_domain(<slug>)`; pipeline in `autonomous_pipeline_v13.py` (v14 patches included, see `CHANGES.md`).
-- **Prompts:** embedded in `autonomous_pipeline_v13.py` (Node 0 pre-processor, Node 1 extractor, Judge).
+- **Frozen code:** tag [`v14-final`](https://github.com/NakulSingh156/dbpedia-neuro-symbolic-extraction/tree/v14-final) (commit [`340d5755c4547cbf77ce650e0e538c8953e7eafe`](https://github.com/NakulSingh156/dbpedia-neuro-symbolic-extraction/commit/340d5755c4547cbf77ce650e0e538c8953e7eafe)) in the original [dbpedia-neuro-symbolic-extraction](https://github.com/NakulSingh156/dbpedia-neuro-symbolic-extraction) repository — the frozen pipeline version, files at the repository root; all 19 final domain scores come from this exact code. The tag is the canonical reference: commit hashes in that repository changed when its history was cleaned of an oversized file, so older references (such as `bf6bad0`) do not resolve.
+- **Snapshot in this repository:** `GSoC26/src/` holds the v14-final pipeline as merged in [PR #59](https://github.com/dbpedia/neural-extraction-framework/pull/59) (commit [`bee97d8`](https://github.com/dbpedia/neural-extraction-framework/commit/bee97d8a168460e1e868aeb6d8421ec6d7270f7c)), with deployment-only changes on top of the frozen tree: `REDIS_HOST`, `REDIS_PORT`, `DBPEDIA_SPARQL_ENDPOINT`, `TARGET_MODEL`, and `OPENROUTER_BASE_URL` are read from environment variables, and the API-key prompt is skipped when stdin is not a TTY. The defaults match the frozen v14-final source tree, not the benchmark run: `DBPEDIA_SPARQL_ENDPOINT` defaults to `https://dbpedia.org/sparql` and `TARGET_MODEL` defaults to `meta-llama/llama-3.3-70b-instruct`, so both require overrides to the as-run values (`http://localhost:7878/query` and `openai/gpt-5.6-luna`; see Configuration and the run command below) to reproduce the reported numbers. `chunked_runner.py`, `text2kg_harness.py`, `per_sentence_timeout.py`, and `repair_tiers.py` are byte-identical to v14-final.
+- **Entry point:** `src/chunked_runner.py` → `chunked_domain(<slug>)`; pipeline in `src/autonomous_pipeline_v13.py` (v14 patches included, see `CHANGES.md`).
+- **Prompts:** embedded in `src/autonomous_pipeline_v13.py` (Node 0 pre-processor, Node 1 extractor, Judge).
 
 ## Model
 - **LLM:** `openai/gpt-5.6-luna` via OpenRouter (`https://openrouter.ai/api/v1`), temperature 0, max_retries 1.
@@ -35,7 +36,7 @@ Everything needed to regenerate the reported Text2KGBench (dbpedia_webnlg) numbe
   `load.log` retained on the build host).
 
 ## Ontology snapshot
-- `dbpedia.owl` snapshot in repo — affects predicate linking, the datatype short-circuit, and gate range rules.
+- `data/dbpedia.owl` snapshot in repo — affects predicate linking, the datatype short-circuit, and gate range rules.
 
 ## Configuration (as run)
 ```python
@@ -48,9 +49,24 @@ pl.DBPEDIA_SPARQL_ENDPOINT = "http://localhost:7878/query"
 ```
 
 ## Run command
+Run from `GSoC26/` (the directory that contains `src/` and `data/`). The pipeline
+reads `dbpedia.owl` from the working directory at import time, so the import runs
+from `data/` and returns to `GSoC26/` before the runner starts:
+
 ```python
+import os, sys
+os.environ["USE_TF"] = "0"
+sys.path.insert(0, os.path.abspath("src"))    # imports: autonomous_pipeline_v13, text2kg_harness
+os.chdir("data")                              # dbpedia.owl is loaded from the cwd at import
+import autonomous_pipeline_v13 as pl
+os.chdir("..")                                # back to GSoC26/ so results_<slug>.json are saved here
+
+pl.TARGET_MODEL = "openai/gpt-5.6-luna"
+pl.USE_LOCAL_INDEX = True
+pl.DBPEDIA_SPARQL_ENDPOINT = "http://localhost:7878/query"
+
 ns = {"extract_all_triples": pl.extract_all_triples}
-exec(open("chunked_runner.py").read(), ns)
+exec(open("src/chunked_runner.py").read(), ns)
 P, R, F, rows = ns["chunked_domain"]("13_food")   # per domain; results_<slug>.json saved incrementally
 ```
 
