@@ -2802,6 +2802,12 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
         "article": _article_name(article)
     }
 
+    def page_name(uri):
+        """_local_name, but the article keeps its whole name ("AC/DC", not "DC")."""
+        if base["article"] and uri.strip("<> ") == f"http://dbpedia.org/resource/{base['article']}":
+            return base["article"]
+        return _local_name(uri)
+
     # ---- Node 0 + Node 1 run ONCE for the whole sentence ----
     st = dict(base)
     st.update(node_0_preprocessor(st))
@@ -2866,7 +2872,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
         if status in ("APPROVED", "OVERRIDE"):
             if literal_match:
                 kept = True
-                sub = _local_name(literal_match.group(1))
+                sub = page_name(literal_match.group(1))
                 rel = _local_name(literal_match.group(2))
                 _rng = (predicate_ranges or {}).get(rel, "")
                 _qh = (quote_hints or {}).get(rel)
@@ -2883,7 +2889,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                 obj = f'"{lit_val}"' if is_quoted else lit_val
             elif len(uris) == 3:
                 kept = True
-                sub = _local_name(uris[0])
+                sub = page_name(uris[0])
                 rel = _local_name(uris[1])
                 # Predicate alias remap: the LLM often emits a more-specific
                 # predicate (currentClub, formerTeam) than the benchmark gold,
@@ -2910,7 +2916,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                     routed = _route_unresolved_value(t["object"], rel, quote_hints, value_formats)
                     obj = routed if routed is not None else f'"{t["object"].strip()}"'
                 else:
-                    obj = _restore_middle_initial(_local_name(uris[2]),
+                    obj = _restore_middle_initial(page_name(uris[2]),
                                                   str(t.get("object", "")))
                     obj = _canonicalize_comma_compound(obj, t.get("object", ""))
 

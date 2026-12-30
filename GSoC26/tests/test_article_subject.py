@@ -81,6 +81,10 @@ pl.compiled_triple_graph = _Graph()
 for form in ("Robert Smith", "Robert_Smith", "http://dbpedia.org/resource/Robert_Smith"):
     out = pl.extract_all_triples(SMITH, article=form, verbose=False)
     check(f"article={form!r}", [t["sub"] for t in out["triples"]], ["Robert_Smith"])
+pl.node_1_extractor = lambda st: {"extracted_triples": [
+    {"subject": "AC/DC", "predicate": "occupation", "object": "actor"}]}
+out = pl.extract_all_triples("AC/DC are a rock band.", article="AC/DC", verbose=False)
+check("a title with a slash", [t["sub"] for t in out["triples"]], ["AC/DC"])
 check("percent-encoded name", pl._article_name("Beyonc%C3%A9"), "Beyonc\u00e9")
 check("a title with brackets, commas and accents", pl._article_name("Pa Sak, Lamphun (Thaïland)"),
       "Pa_Sak,_Lamphun_(Thaïland)")
