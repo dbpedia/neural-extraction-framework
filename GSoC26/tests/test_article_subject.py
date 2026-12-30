@@ -91,6 +91,20 @@ check("a title with brackets, commas and accents", pl._article_name("Pa Sak, Lam
 # The name is written into SPARQL as <http://dbpedia.org/resource/NAME>.
 for bad in ("x>\t}\tSERVICE\t<http://example.org/>\t{", "x%3E%7D", "x\ny", '"Weird Al" Yankovic'):
     check(f"not usable in a query: {bad!r}", pl._article_name(bad), None)
+# Each one alone, so a filter that misses one of them is noticed.
+check("every character the query can't hold is refused",
+      [c for c in [chr(n) for n in range(0x20)] + list('<>"{}|^`\\') + ["\ud800", "\udfff"]
+       if pl._article_name(f"a{c}b") is not None], [])
+# Wikipedia titles are at most 255 bytes, so a longer name is not an article.
+check("a name of 255 bytes", pl._article_name("a" * 255), "a" * 255)
+check("a name of 256 bytes", pl._article_name("a" * 256), None)
+check("bytes are counted, not letters", pl._article_name("\u00e9" * 128), None)
+check("the resource prefix doesn't count",
+      pl._article_name("http://dbpedia.org/resource/" + "a" * 255), "a" * 255)
+check("255 bytes, percent-encoded",
+      pl._article_name("http://dbpedia.org/resource/" + "%C3%A9" * 127 + "%61"), "\u00e9" * 127 + "a")
+check("a very long value is refused before it is decoded",
+      pl._article_name(" " * 2000 + "Guy Pearce"), None)
 check("the graph state declares the key", "article" in pl.GraphState.__annotations__, True)
 
 print(f"\n{sum(results)}/{len(results)} passed")

@@ -1081,10 +1081,18 @@ def _article_name(article):
     (underscores, percent-encoding decoded, see build_index.py).
 
     None when the name can't be written as <http://dbpedia.org/resource/NAME> in a
-    SPARQL query; the subject then goes through the index as usual."""
-    name = unquote(str(article or "")).strip()
+    SPARQL query, or is longer than a Wikipedia title can be (255 bytes); the
+    subject then goes through the index as usual."""
+    article = str(article or "")
+    # 255 bytes are at most 765 characters percent-encoded, plus the URI prefix.
+    # Checked first, because decoding a huge value takes seconds.
+    if len(article) > 1024:
+        return None
+    name = unquote(article).strip()
     name = name.rsplit("/resource/", 1)[-1].replace(" ", "_")
-    if not name or re.search(r'[\x00-\x20<>"{}|^`\\]', name):
+    if not name or re.search(r'[\x00-\x20<>"{}|^`\\\ud800-\udfff]', name):
+        return None
+    if len(name.encode("utf-8")) > 255:
         return None
     return name
 
