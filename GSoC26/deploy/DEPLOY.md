@@ -46,6 +46,10 @@ curl -X POST localhost:8000/extract \
   -d '{"text": "The song Mermaid is by the band Train."}'
 ```
 
+If the text is the beginning of a Wikipedia article, add its title, e.g.
+`"article": "Mermaid (Train song)"`. Facts about the article's subject are then
+linked to the article's own page.
+
 Every returned triple carries its verification status — `verified` (the fact
 exists in DBpedia) or faithful-unverified (asserted by the sentence but absent
 from DBpedia) — so consumers can filter by trust level.
