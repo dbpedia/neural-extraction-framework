@@ -259,7 +259,7 @@ elif not REDIS_AVAILABLE:
             logger.info("Auto-Boot Successful! Local Indexing Active.")
         else:
             logger.error("Auto-Boot Failed. Defaulting to standard API calls.")
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
+    except (subprocess.SubprocessError, OSError) as e:
         logger.error(f"Auto-Boot Error (redis-server not installed?): {e}. Defaulting to standard API calls.")
 
 ontology_vectors: Dict[str, np.ndarray] = {}
@@ -1071,8 +1071,11 @@ def node_2_fetcher(state: GraphState):
             try:
                 cached = redis_client.get(redis_key)
                 if cached:
-                    logger.debug(f"Cache Hit! '{query_str}' from Local Redis Index.")
-                    return json.loads(cached)[:max_results]
+                    value = json.loads(cached)
+                    if isinstance(value, list):
+                        logger.debug(f"Cache Hit! '{query_str}' from Local Redis Index.")
+                        return value[:max_results]
+                    logger.debug(f"Redis cache value for '{query_str}' is not a list; refetching.")
             except redis.RedisError as e:
                 logger.debug(f"Redis cache retrieval failed: {e}")
             except json.JSONDecodeError as e:
@@ -1573,9 +1576,14 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
             params={'query': f"ASK {{ <{sub_uri}> <{pred_uri}> <{obj_uri}> }}", 'format': 'json'},
             timeout=5
         )
-        if r.status_code == 200 and r.json().get('boolean'):
-            logger.info("SPARQL GATE [Tier 1]: Exact Triple verified in DBpedia!")
-            return True
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict):
+                if data.get('boolean'):
+                    logger.info("SPARQL GATE [Tier 1]: Exact Triple verified in DBpedia!")
+                    return True
+            else:
+                logger.debug(f"SPARQL Tier 1 returned non-dict JSON: {type(data).__name__}")
     except requests.RequestException as e:
         logger.debug(f"SPARQL Tier 1 check failed: {e}")
     except json.JSONDecodeError as e:
@@ -1599,7 +1607,10 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
                     headers={'User-Agent': 'GSoC-DBpedia-NEF/1.0'}
                 )
                 if r.status_code == 200:
-                    return bool(r.json().get('boolean'))
+                    data = r.json()
+                    if isinstance(data, dict):
+                        return bool(data.get('boolean'))
+                    logger.debug(f"SPARQL ASK returned non-dict JSON (attempt {attempt}): {type(data).__name__}")
             except requests.RequestException as e:
                 logger.debug(f"SPARQL ASK request failed (attempt {attempt}): {e}")
             except json.JSONDecodeError as e:
@@ -1686,7 +1697,10 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
                     headers={'User-Agent': 'GSoC-DBpedia-NEF/1.0'}
                 )
                 if r.status_code == 200:
-                    return bool(r.json().get('boolean'))
+                    data = r.json()
+                    if isinstance(data, dict):
+                        return bool(data.get('boolean'))
+                    logger.debug(f"SPARQL ASK returned non-dict JSON (attempt {attempt}): {type(data).__name__}")
                 # 429/503/403 etc: endpoint is unhappy, not a verdict on the URI
                 if attempt == 0:
                     time.sleep(1.5)
