@@ -93,7 +93,7 @@ AVAILABLE_MODELS = {
 }
 
 EVALUATION_CONFIG = {
-    "benchie_gold_file": "../hindi-benchie/hindi_benchie_gold.txt"
+       "benchie_gold_file": "../IndIE/hindi-benchie/hindi_benchie_gold.txt"
 }
 
 class Config:
