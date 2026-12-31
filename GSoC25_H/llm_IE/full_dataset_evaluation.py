@@ -55,7 +55,7 @@ def run_full_dataset_evaluation():
     
     golden_standard_path = config.evaluation["benchie_gold_file"]
     output_dir = "full_dataset_results"
-
+    os.makedirs(output_dir, exist_ok=True)
     print("Loading complete Hindi-Benchie dataset...")
     data_loader = BenchieDataLoader(golden_standard_path)
     sentences = data_loader.get_all_sentences()
