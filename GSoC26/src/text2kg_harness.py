@@ -81,7 +81,10 @@ import json
 import re
 import glob
 import os
+import logging
 from collections import Counter, defaultdict
+
+logger = logging.getLogger(__name__)
 
 def _dir_ok(path):
     """A valid bench dir has all four subfolders. Returns (ok, what's missing)."""
@@ -108,13 +111,13 @@ def _find_bench(verbose=True):
             return cand
         if verbose:
             if not os.path.isdir(cand):
-                print(f"⚠️  TEXT2KG_DIR points to {cand!r}, which DOES NOT EXIST on this machine.")
-                print("    (If your notebook kernel runs on a server, a path from your laptop")
-                print("     will not resolve there — clone the repo on the SERVER.)")
+                logger.warning(f"TEXT2KG_DIR points to {cand!r}, which DOES NOT EXIST on this machine.")
+                logger.warning("    (If your notebook kernel runs on a server, a path from your laptop")
+                logger.warning("     will not resolve there — clone the repo on the SERVER.)")
             else:
-                print(f"⚠️  TEXT2KG_DIR={cand!r} exists but is missing: {missing}")
-                print("    You want the folder whose `ls` shows:")
-                print("       baselines  ground_truth  ontologies  test  train")
+                logger.warning(f"TEXT2KG_DIR={cand!r} exists but is missing: {missing}")
+                logger.warning("    You want the folder whose `ls` shows:")
+                logger.warning("       baselines  ground_truth  ontologies  test  train")
 
     # __file__ is undefined inside a Jupyter cell — never touch it unguarded.
     here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
@@ -138,14 +141,14 @@ def _find_bench(verbose=True):
             return base
 
     if verbose:
-        print("🔴 Text2KGBench NOT FOUND. Searched:")
+        logger.warning("Text2KGBench NOT FOUND. Searched:")
         for b in cands:
-            print(f"      {b}{'   (exists, wrong contents)' if os.path.isdir(b) else ''}")
-        print("\n  Fix — clone it where THIS kernel can see it:")
-        print("      !git clone https://github.com/cenguix/Text2KGBench.git")
-        print("  then:")
-        print("      import text2kg_harness as h")
-        print("      h.set_bench_dir('Text2KGBench/data/dbpedia_webnlg')")
+            logger.warning(f"      {b}{'   (exists, wrong contents)' if os.path.isdir(b) else ''}")
+        logger.warning("  Fix — clone it where THIS kernel can see it:")
+        logger.warning("      !git clone https://github.com/cenguix/Text2KGBench.git")
+        logger.warning("  then:")
+        logger.warning("      import text2kg_harness as h")
+        logger.warning("      h.set_bench_dir('Text2KGBench/data/dbpedia_webnlg')")
     return None
 
 
