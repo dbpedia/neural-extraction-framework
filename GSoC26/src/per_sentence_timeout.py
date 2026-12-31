@@ -7,6 +7,9 @@
 # that accepts but never streams can slip past it, and a sentence fires many calls.
 # This caps the WHOLE sentence with a hard wall-clock limit.
 import threading
+import logging
+
+logger = logging.getLogger(__name__)
 
 _HARD_LIMIT = 180   # seconds per sentence; generous — normal is 30-40s
 
@@ -35,6 +38,7 @@ def extract_all_triples_safe(sentence, allowed_predicates=None,
                 predicate_ranges=predicate_ranges, quote_hints=quote_hints,
                 verbose=verbose)
         except Exception as e:
+            logger.error(f"Error in extract_all_triples: {e}")
             box["err"] = e
         finally:
             done.set()
@@ -44,14 +48,14 @@ def extract_all_triples_safe(sentence, allowed_predicates=None,
     finished = done.wait(timeout=_HARD_LIMIT)
 
     if not finished:
-        print(f"   TIMEOUT (>{_HARD_LIMIT}s) — skipping sentence, run continues.")
-        print(f"       Sentence: {sentence[:70]}")
+        logger.warning(f"TIMEOUT (>{_HARD_LIMIT}s) — skipping sentence, run continues.")
+        logger.debug(f"Sentence: {sentence[:70]}")
         return result            # empty triples; scored as a miss, not a hang
     if "err" in box:
-        print(f"   Sentence errored: {str(box['err'])[:80]} — skipping.")
+        logger.error(f"Sentence errored: {str(box['err'])[:80]} — skipping.")
         return result
     return box.get("r", result)
 
 # Point the runner at the safe version.
 extract_all_triples = extract_all_triples_safe
-print(f"Per-sentence circuit breaker active (hard limit {_HARD_LIMIT}s).")
+logger.info(f"Per-sentence circuit breaker active (hard limit {_HARD_LIMIT}s).")

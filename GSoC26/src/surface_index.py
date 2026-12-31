@@ -9,8 +9,11 @@ Drop-in replacement for DBpedia Lookup API calls:
 import os
 import re
 import string
+import logging
 
 import redis
+
+logger = logging.getLogger(__name__)
 
 REDIS_HOST = os.environ.get("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = int(os.environ.get("REDIS_PORT", "6380"))
@@ -87,5 +90,10 @@ def lookup(mention: str, k: int = 15) -> list[tuple[str, float]]:
 
 if __name__ == "__main__":
     import sys
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
     for mention in sys.argv[1:]:
-        print(f"{mention!r} -> {lookup(mention)}")
+        logger.info(f"{mention!r} -> {lookup(mention)}")

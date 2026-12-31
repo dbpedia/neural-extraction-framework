@@ -51,6 +51,7 @@ import json
 import getpass
 import subprocess
 import requests
+import logging
 import numpy as np
 import rdflib
 from difflib import SequenceMatcher
@@ -65,6 +66,20 @@ from langchain_core.output_parsers import JsonOutputParser
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END
 from sentence_transformers import SentenceTransformer
+
+# ================================================================================
+# LOGGING CONFIGURATION
+# ================================================================================
+# Configure logging with timestamps, log levels, and structured output
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
+    handlers=[
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+logger = logging.getLogger(__name__)
 
 # ================================================================================
 # ABLATION FLAGS & CONSTANTS
@@ -101,8 +116,8 @@ FAITHFUL_EXTRACTION_MODE = True
 # The 79-run slowed from 33s -> 85s per sentence and hung on a Node-1 call: no
 # timeout meant one stuck OpenRouter request froze the whole run. And RE_SEARCH
 # fired ~3.6x/sentence, nearly doubling API load. These cap both.
-LLM_TIMEOUT_SECONDS = 45          # a single LLM call may not exceed this
-MAX_RESEARCH_PER_TRIPLE = 1       # was effectively 2; halves retry storms
+LLM_TIMEOUT_SECONDS = int(os.environ.get("LLM_TIMEOUT_SECONDS", "45"))          # a single LLM call may not exceed this
+MAX_RESEARCH_PER_TRIPLE = int(os.environ.get("MAX_RESEARCH_PER_TRIPLE", "1"))    # was effectively 2; halves retry storms
 
 # ---------------------------------------------------------------------------
 # OPTION A — FAITHFUL EXTRACTION (the core design decision, per mentors)
@@ -153,7 +168,7 @@ DBPEDIA_LOOKUP_URL = "https://lookup.dbpedia.org/api/search"
 #          match, tier-dominant ranking (labels > redirects > disambiguations).
 # False -> Node 2 uses the DBpedia Lookup web API path, byte-identical to v13.
 # Both paths return the same doc shape; Nodes 3/4 are unaware of the flag.
-USE_LOCAL_INDEX = True
+USE_LOCAL_INDEX = os.environ.get("USE_LOCAL_INDEX", "True").strip().lower() not in ("0", "false", "no")
 
 # Narrow redirect canonicalization at the EMISSION step (ablatable).
 # Fires only when the emitted local name is a comma-compound that is exactly
@@ -189,7 +204,7 @@ if not OPENROUTER_API_KEY:
     if sys.stdin.isatty():
         OPENROUTER_API_KEY = getpass.getpass("Enter your OpenRouter API key (hidden input): ")
     else:
-        print("⚠️ OPENROUTER_API_KEY not set and no TTY — LLM calls will fail until it is provided.")
+        logger.warning("OPENROUTER_API_KEY not set and no TTY — LLM calls will fail until it is provided.")
 
 TARGET_MODEL = os.environ.get("TARGET_MODEL", "meta-llama/llama-3.3-70b-instruct")
 OPENROUTER_BASE_URL = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
@@ -197,7 +212,7 @@ OPENROUTER_BASE_URL = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.
 # ================================================================================
 # 0. INITIALIZATION (EMBEDDINGS, REDIS, ONTOLOGY)
 # ================================================================================
-print("🧠 Loading Embedding Model (all-MiniLM-L6-v2)...")
+logger.info("Loading Embedding Model (all-MiniLM-L6-v2)...")
 embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
 
 # REDIS AUTO-BOOT — restored from the user's working script.
@@ -214,7 +229,8 @@ def _try_redis(port):
         c = redis.Redis(host=REDIS_HOST, port=port, db=0, decode_responses=True)
         c.ping()
         return c
-    except Exception:
+    except redis.RedisError as e:
+        logger.debug(f"Redis connection failed on port {port}: {e}")
         return None
 
 
@@ -222,15 +238,15 @@ for _port in REDIS_PORTS:
     redis_client = _try_redis(_port)
     if redis_client:
         REDIS_AVAILABLE = True
-        print(f"🟢 Redis Server Connected on port {_port}! Local Indexing Active.")
+        logger.info(f"Redis Server Connected on port {_port}! Local Indexing Active.")
         break
 
 if not REDIS_AVAILABLE and REDIS_HOST not in ("127.0.0.1", "localhost"):
     # Remote/containerized Redis (e.g. a compose service) cannot be auto-booted
     # from here — the orchestrator owns it. Fail soft and let it come up.
-    print(f"⚠️ Redis offline at {REDIS_HOST}:{REDIS_PORTS} (remote — no auto-boot).")
+    logger.warning(f"Redis offline at {REDIS_HOST}:{REDIS_PORTS} (remote — no auto-boot).")
 elif not REDIS_AVAILABLE:
-    print(f"⚠️ Redis offline on {REDIS_PORTS}. Attempting Auto-Boot on {REDIS_PORTS[0]}...")
+    logger.warning(f"Redis offline on {REDIS_PORTS}. Attempting Auto-Boot on {REDIS_PORTS[0]}...")
     try:
         subprocess.Popen(
             ['redis-server', '--port', str(REDIS_PORTS[0]), '--bind', '127.0.0.1'],
@@ -240,11 +256,11 @@ elif not REDIS_AVAILABLE:
         redis_client = _try_redis(REDIS_PORTS[0])
         if redis_client:
             REDIS_AVAILABLE = True
-            print("🟢 Auto-Boot Successful! Local Indexing Active.")
+            logger.info("Auto-Boot Successful! Local Indexing Active.")
         else:
-            print("🔴 Auto-Boot Failed. Defaulting to standard API calls.")
-    except Exception:
-        print("🔴 Auto-Boot Error (redis-server not installed?). Defaulting to standard API calls.")
+            logger.error("Auto-Boot Failed. Defaulting to standard API calls.")
+    except (subprocess.SubprocessError, OSError) as e:
+        logger.error(f"Auto-Boot Error (redis-server not installed?): {e}. Defaulting to standard API calls.")
 
 ontology_vectors: Dict[str, np.ndarray] = {}
 ONTOLOGY_RULES: Dict[str, Dict] = {}
@@ -255,13 +271,13 @@ DATATYPE_PROPERTIES: set = set()
 
 def load_full_dbpedia_ontology(file_path="dbpedia.owl"):
     """Parses the DBpedia OWL file, isolating English nodes and preventing string pollution."""
-    print(f"📖 Loading full ontology from {file_path}...")
+    logger.info(f"Loading full ontology from {file_path}...")
     g = rdflib.Graph()
     try:
         g.parse(file_path, format="xml")
-    except FileNotFoundError:
-        print(f"⚠️ '{file_path}' not found. Ontology grounding DISABLED — predicate linking "
-              f"will fall back to naive slugification and domain/range checks will be vacuous.")
+    except FileNotFoundError as e:
+        logger.warning(f"'{file_path}' not found. Ontology grounding DISABLED — predicate linking "
+                       f"will fall back to naive slugification and domain/range checks will be vacuous.")
         return
 
     # ── FIX 1: LOAD BOTH ObjectProperty AND DatatypeProperty ──────────────────
@@ -426,8 +442,10 @@ def batch_check_topology(sub_uris, obj_uris, timeout=8):
         res = requests.get(DBPEDIA_SPARQL_ENDPOINT, params={"query": query, "format": "json"}, timeout=timeout)
         if res.status_code == 200:
             return set((b["s"]["value"], b["o"]["value"]) for b in res.json().get("results", {}).get("bindings", []))
-    except Exception:
-        pass
+    except requests.RequestException as e:
+        logger.error(f"SPARQL batch topology check failed: {e}")
+    except Exception as e:
+        logger.error(f"Unexpected error in batch topology check: {e}")
     return set()
 
 
@@ -456,8 +474,10 @@ def check_2hop_link(sub_uri, obj_uri, timeout=5):
         res = requests.get(DBPEDIA_SPARQL_ENDPOINT, params={"query": query, "format": "json"}, timeout=timeout)
         if res.status_code == 200:
             return res.json().get("boolean", False)
-    except Exception:
-        pass
+    except requests.RequestException as e:
+        logger.error(f"SPARQL check_2hop_link failed: {e}")
+    except Exception as e:
+        logger.error(f"Unexpected error in check_2hop_link: {e}")
     return False
 
 
@@ -565,7 +585,11 @@ def check_any_relation(sub_uri, obj_uri, timeout=5):
     try:
         r = requests.get(DBPEDIA_SPARQL_ENDPOINT, params={'query': q, 'format': 'json'}, timeout=timeout)
         return r.status_code == 200 and r.json().get('boolean', False)
-    except Exception:
+    except requests.RequestException as e:
+        logger.error(f"SPARQL check_any_relation failed: {e}")
+        return False
+    except Exception as e:
+        logger.error(f"Unexpected error in check_any_relation: {e}")
         return False
 
 
@@ -728,10 +752,10 @@ def _invoke_with_retry(chain, payload, fallback_fn, label="Node", max_attempts=3
         except Exception as e:
             if attempt < max_attempts - 1:
                 wait = 2 ** attempt
-                print(f"   ⚠️ {label} API/Parse error. Retrying in {wait}s... ({str(e)[:100]})")
+                logger.warning(f"{label} API/Parse error. Retrying in {wait}s... ({str(e)[:100]})")
                 time.sleep(wait)
             else:
-                print(f"   🔴 {label} failed after {max_attempts} attempts. Using fallback.")
+                logger.error(f"{label} failed after {max_attempts} attempts. Using fallback.")
                 return fallback_fn()
 
 
@@ -1037,7 +1061,7 @@ def _context_variants(mention, sentence):
 
 
 def node_2_fetcher(state: GraphState):
-    print("\n--- [NODE 2] RUNNING TARGETED RETRIEVAL (REDIS BACKED) ---")
+    logger.info("--- [NODE 2] RUNNING TARGETED RETRIEVAL (REDIS BACKED) ---")
 
     def fetch_candidates_web(query_str, max_results=15):
         if not query_str:
@@ -1047,10 +1071,15 @@ def node_2_fetcher(state: GraphState):
             try:
                 cached = redis_client.get(redis_key)
                 if cached:
-                    print(f"   ⚡ Cache Hit! '{query_str}' from Local Redis Index.")
-                    return json.loads(cached)[:max_results]
-            except Exception:
-                pass
+                    value = json.loads(cached)
+                    if isinstance(value, list):
+                        logger.debug(f"Cache Hit! '{query_str}' from Local Redis Index.")
+                        return value[:max_results]
+                    logger.debug(f"Redis cache value for '{query_str}' is not a list; refetching.")
+            except redis.RedisError as e:
+                logger.debug(f"Redis cache retrieval failed: {e}")
+            except json.JSONDecodeError as e:
+                logger.debug(f"Redis cache JSON decode failed: {e}")
         try:
             res = requests.get(
                 DBPEDIA_LOOKUP_URL,
@@ -1062,11 +1091,15 @@ def node_2_fetcher(state: GraphState):
                 if REDIS_AVAILABLE:
                     try:
                         redis_client.setex(redis_key, 604800, json.dumps(docs))
-                    except Exception:
-                        pass
+                    except redis.RedisError as e:
+                        logger.debug(f"Redis cache write failed: {e}")
                 return docs
-        except Exception:
-            pass
+        except requests.RequestException as e:
+            logger.error(f"DBpedia Lookup API request failed: {e}")
+        except json.JSONDecodeError as e:
+            logger.error(f"DBpedia Lookup API JSON decode failed: {e}")
+        except Exception as e:
+            logger.error(f"Unexpected error in fetch_candidates_web: {e}")
         return []
 
     def fetch_candidates_local(query_str, max_results=15):
@@ -1133,7 +1166,11 @@ def node_2_fetcher(state: GraphState):
             for var in _context_variants(raw, sentence):
                 try:
                     hits = _sf_lookup(var, k=2) or []
-                except Exception:
+                except redis.RedisError as e:
+                    logger.debug(f"Redis lookup failed for variant {var}: {e}")
+                    hits = []
+                except Exception as e:
+                    logger.debug(f"Unexpected error in context variant lookup: {e}")
                     hits = []
                 for local_name, score in hits:
                     uri = f"http://dbpedia.org/resource/{local_name}"
@@ -1532,18 +1569,25 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
     That misleading message is why the wrong `dbo:serves` predicate on the
     Amsterdam row appeared to pass a schema check. Message now honest.
     """
-    print("   🔎 SPARQL GATE: Validating Triple & URI Integrity...")
+    logger.info("SPARQL GATE: Validating Triple & URI Integrity...")
     try:
         r = requests.get(
             DBPEDIA_SPARQL_ENDPOINT,
             params={'query': f"ASK {{ <{sub_uri}> <{pred_uri}> <{obj_uri}> }}", 'format': 'json'},
             timeout=5
         )
-        if r.status_code == 200 and r.json().get('boolean'):
-            print("   ✅ SPARQL GATE [Tier 1]: Exact Triple verified in DBpedia!")
-            return True
-    except Exception:
-        pass
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict):
+                if data.get('boolean'):
+                    logger.info("SPARQL GATE [Tier 1]: Exact Triple verified in DBpedia!")
+                    return True
+            else:
+                logger.debug(f"SPARQL Tier 1 returned non-dict JSON: {type(data).__name__}")
+    except requests.RequestException as e:
+        logger.debug(f"SPARQL Tier 1 check failed: {e}")
+    except json.JSONDecodeError as e:
+        logger.debug(f"SPARQL Tier 1 JSON decode failed: {e}")
 
     # --- INVERSION DETECTION: is the EXACT triple stored the other way round? ---
     # Arm-B autopsy: we emitted (Sri_Jayawardenepura_Kotte, capital, Sri_Lanka)
@@ -1563,9 +1607,14 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
                     headers={'User-Agent': 'GSoC-DBpedia-NEF/1.0'}
                 )
                 if r.status_code == 200:
-                    return bool(r.json().get('boolean'))
-            except Exception:
-                pass
+                    data = r.json()
+                    if isinstance(data, dict):
+                        return bool(data.get('boolean'))
+                    logger.debug(f"SPARQL ASK returned non-dict JSON (attempt {attempt}): {type(data).__name__}")
+            except requests.RequestException as e:
+                logger.debug(f"SPARQL ASK request failed (attempt {attempt}): {e}")
+            except json.JSONDecodeError as e:
+                logger.debug(f"SPARQL ASK JSON decode failed (attempt {attempt}): {e}")
             if attempt == 0:
                 time.sleep(1.0)
         return None
@@ -1648,13 +1697,23 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
                     headers={'User-Agent': 'GSoC-DBpedia-NEF/1.0'}
                 )
                 if r.status_code == 200:
-                    return bool(r.json().get('boolean'))
+                    data = r.json()
+                    if isinstance(data, dict):
+                        return bool(data.get('boolean'))
+                    logger.debug(f"SPARQL ASK returned non-dict JSON (attempt {attempt}): {type(data).__name__}")
                 # 429/503/403 etc: endpoint is unhappy, not a verdict on the URI
                 if attempt == 0:
                     time.sleep(1.5)
                     continue
                 return None
-            except Exception:
+            except requests.RequestException as e:
+                logger.debug(f"SPARQL URI check failed (attempt {attempt}): {e}")
+                if attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                return None
+            except json.JSONDecodeError as e:
+                logger.debug(f"SPARQL URI check JSON decode failed (attempt {attempt}): {e}")
                 if attempt == 0:
                     time.sleep(1.5)
                     continue
@@ -1667,16 +1726,14 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
     # server must not be able to delete a correct triple — that is infrastructure
     # noise, not evidence of hallucination. We only reject on a CONFIRMED False.
     if sub_exists is None or obj_exists is None:
-        print("   ⚠️  SPARQL endpoint unreachable for the existence check — "
-              "cannot verify URIs.")
-        print("      Failing OPEN: accepting as UNVERIFIED rather than discarding "
-              "a possibly-correct triple.")
+        logger.warning("SPARQL endpoint unreachable for the existence check — cannot verify URIs.")
+        logger.warning("Failing OPEN: accepting as UNVERIFIED rather than discarding a possibly-correct triple.")
         return True
 
     if not ENFORCE_RELATION_GATE:
         # Ablation escape hatch: reproduces v9's permissive behaviour on demand.
         if sub_exists and obj_exists:
-            print("   ✅ SPARQL GATE [Tier 2 / relation gate DISABLED]: Both URIs exist.")
+            logger.info("SPARQL GATE [Tier 2 / relation gate DISABLED]: Both URIs exist.")
             return True
 
     if sub_exists and obj_exists:
@@ -1720,24 +1777,27 @@ def verify_override_schema(sub_uri, pred_uri, obj_uri, rule):
             _oname = obj_uri.rsplit('/', 1)[-1]
             _in_index = any(ln == _oname for ln, _ in
                             (_sf_lookup(_oname.replace('_', ' '), k=5) or []))
-        except Exception:
+        except redis.RedisError as e:
+            logger.debug(f"Redis lookup failed in OBJ_MISSING check: {e}")
+            _in_index = False
+        except Exception as e:
+            logger.debug(f"Unexpected error in OBJ_MISSING check: {e}")
             _in_index = False
         if _in_index:
-            print("   ✅ SPARQL GATE: object missing from the LOCAL STORE but present "
-                  "in the sf index — store coverage gap, not a fake URI. "
-                  "Accepted as UNVERIFIED.")
+            logger.info("SPARQL GATE: object missing from the LOCAL STORE but present "
+                       "in the sf index — store coverage gap, not a fake URI. Accepted as UNVERIFIED.")
             return True
-        print("   🔁 SPARQL GATE: subject is real but the object URI does not exist "
-              "in the store — demoting object to a quoted literal instead of rejecting.")
+        logger.info("SPARQL GATE: subject is real but the object URI does not exist "
+                   "in the store — demoting object to a quoted literal instead of rejecting.")
         return "OBJ_MISSING"
 
-    print(f"   🛑 SPARQL GATE BLOCKED: Dead/hallucinated URI "
-          f"(subject_exists={sub_exists}, object_exists={obj_exists}).")
+    logger.warning(f"SPARQL GATE BLOCKED: Dead/hallucinated URI "
+                  f"(subject_exists={sub_exists}, object_exists={obj_exists}).")
     return False
 
 
 def node_4_judge(state: GraphState):
-    print("\n--- [NODE 4] CONVENING THE STRICT DIAGNOSTIC JUDGE PANEL ---")
+    logger.info("--- [NODE 4] CONVENING THE STRICT DIAGNOSTIC JUDGE PANEL ---")
     parser = JsonOutputParser(pydantic_object=JudgeDecisionSchema)
     current_retry = state.get("retry_count", 0)
 
@@ -2681,10 +2741,11 @@ def _canonicalize_comma_compound(name, raw_mention):
         return name
     try:
         target = redis_client.get(f"rd:{name}")
-    except Exception:
+    except redis.RedisError as e:
+        logger.debug(f"Redis get failed for comma-compound: {e}")
         return name
     if target and target != name:
-        print(f"   🔀 Comma-compound canonicalized: {name} -> {target}")
+        logger.debug(f"Comma-compound canonicalized: {name} -> {target}")
         return target
     return name
 
@@ -2766,7 +2827,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
         try:
             out = compiled_triple_graph.invoke(tri_state)
         except Exception as e:
-            print(f"   🔴 Triple {i} crashed: {str(e)[:120]}")
+            logger.error(f"Triple {i} crashed: {str(e)[:120]}")
             results.append({"raw": t, "status": "ERROR", "final_triple": "",
                             "sub": "", "rel": "", "obj": "", "kept": False})
             continue
