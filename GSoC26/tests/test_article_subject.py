@@ -9,6 +9,14 @@ import os, sys, types
 os.environ.setdefault("USE_TF", "0")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
+# Importing the pipeline asks for an API key, loads the embedding model and looks
+# for Redis, which it starts if needed. These stand-ins keep the tests offline.
+os.environ["OPENROUTER_API_KEY"] = "not-used"
+os.environ["REDIS_HOST"] = "not-used"  # Redis is only started on localhost
+sys.modules["redis"] = types.SimpleNamespace()  # so connecting fails at once
+sys.modules["sentence_transformers"] = types.SimpleNamespace(
+    SentenceTransformer=lambda name: types.SimpleNamespace(encode=lambda text: [0.0]))
+
 import autonomous_pipeline_v13 as pl
 
 results = []
