@@ -51,6 +51,7 @@ import json
 import getpass
 import subprocess
 import requests
+from urllib.parse import unquote
 import numpy as np
 import rdflib
 from difflib import SequenceMatcher
@@ -672,6 +673,8 @@ class GraphState(TypedDict):
     literal_predicates: Optional[set]
     predicate_ranges: Optional[Dict]
     quote_hints: Optional[Dict]
+    # DBpedia name of the article the text was taken from ("Guy_Pearce"), if known.
+    article: Optional[str]
 
 
 class PreprocessedSentence(BaseModel):
@@ -1036,6 +1039,64 @@ def _context_variants(mention, sentence):
     return out[:16]
 
 
+def _refers_to_article(mention, article, text):
+    """
+    True when `mention` is the article's own title, or the name its text opens with.
+
+    Wikipedia articles open with their subject's full name, which is often not the
+    title: "Guy Edward Pearce (born 5 October 1967) is ..." is the article
+    Guy_Pearce. When the index does not know that name, the fact ends up on a page
+    that does not exist or on another one.
+
+    `text` has to start where the article starts. The opening name has to be
+    complete ("Skarnes" is not "Skarnes Station is ..."), and it is not used when
+    the title is a longer phrase about it ("Toronto is home to ..." in the article
+    Sports_in_Toronto).
+    """
+    def clean(s):
+        s = re.sub(r"\s+", " ", str(s or "").replace("_", " ").replace("\u2019", "'"))
+        return re.sub(r"^(?:the|a|an) ", "", s.strip(" .\"'"), flags=re.I)
+
+    name, title = clean(mention).lower(), clean(article).lower()
+    # Node 3 drops these pages (lists, filmographies), so they can't be a subject.
+    if not name or not title or any(p in article for p in BLACKLIST_URI_PATTERNS):
+        return False
+    base_title = re.sub(r"\s*\([^)]*\)$", "", title)      # "mermaid (train song)"
+    if name in (title, base_title):
+        return True
+    if len(name) < 3:
+        return False
+    after = r"[(;:]|(?:is|was|are|were|refers|also|or)\b|, [a-z]"
+    if name == base_title.split(",")[0]:                    # "sussex, new brunswick"
+        after += "|,"
+    else:
+        rest = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "", title)
+        if rest != title and re.search(r"\b(?:in|of|at|on|by|for|and)\b", rest):
+            return False
+    return re.match(rf"(?i:{re.escape(name)})(?!\w)[.\"']*\s*(?:{after})", clean(text)) is not None
+
+
+def _article_name(article):
+    """Article title, DBpedia name or resource URI -> name as the index writes it
+    (underscores, percent-encoding decoded, see build_index.py).
+
+    None when the name can't be written as <http://dbpedia.org/resource/NAME> in a
+    SPARQL query, or is longer than a Wikipedia title can be (255 bytes); the
+    subject then goes through the index as usual."""
+    article = str(article or "")
+    # 255 bytes are at most 765 characters percent-encoded, plus the URI prefix.
+    # Checked first, because decoding a huge value takes seconds.
+    if len(article) > 1024:
+        return None
+    name = unquote(article).strip()
+    name = name.rsplit("/resource/", 1)[-1].replace(" ", "_")
+    if not name or re.search(r'[\x00-\x20<>"{}|^`\\\ud800-\udfff]', name):
+        return None
+    if len(name.encode("utf-8")) > 255:
+        return None
+    return name
+
+
 def node_2_fetcher(state: GraphState):
     print("\n--- [NODE 2] RUNNING TARGETED RETRIEVAL (REDIS BACKED) ---")
 
@@ -1117,7 +1178,19 @@ def node_2_fetcher(state: GraphState):
 
     fetch_candidates = fetch_candidates_local if USE_LOCAL_INDEX else fetch_candidates_web
 
-    sub_c = fetch_candidates(state["raw_subject"])
+    article = state.get("article")
+    # origin_subject too: a RE_SEARCH may have reworded raw_subject.
+    subject_is_article = any(
+        _refers_to_article(m, article, state.get("original_sentence"))
+        for m in (state["raw_subject"], state.get("origin_subject")))
+    if subject_is_article:
+        readable = article.replace("_", " ")
+        print(f"   📄 '{state['raw_subject']}' is the article itself → <{article}>")
+        sub_c = [{"resource": [f"http://dbpedia.org/resource/{article}"],
+                  "label": [readable], "comment": [readable],
+                  "type": [], "typeName": [], "score": ["1.0000"]}]
+    else:
+        sub_c = fetch_candidates(state["raw_subject"])
     obj_c = fetch_candidates(state["raw_object"])
 
     # v14: merge in context-qualified senses (local index only — the web API
@@ -1128,6 +1201,8 @@ def node_2_fetcher(state: GraphState):
         sentence = state.get("sentence") or ""
         for role, raw, cur in (("subject", state["raw_subject"], sub_c),
                                ("object",  state["raw_object"],  obj_c)):
+            if role == "subject" and subject_is_article:
+                continue
             seen = {d["resource"][0] for d in cur}
             extra = []
             for var in _context_variants(raw, sentence):
@@ -2691,9 +2766,14 @@ def _canonicalize_comma_compound(name, raw_mention):
 
 def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=None,
                         predicate_ranges=None, quote_hints=None, predicate_aliases=None,
-                        value_formats=None, fewshot_examples=None, verbose=True):
+                        value_formats=None, fewshot_examples=None, verbose=True,
+                        article=None):
     """
     Full multi-triple extraction for ONE sentence.
+
+    article: title or DBpedia name of the Wikipedia article the text comes from.
+             When given, a subject that names the article is linked to its page.
+             `sentence` must then start where the article starts.
 
     Returns:
       {
@@ -2726,8 +2806,15 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
         "literal_predicates": literal_predicates or set(),
         "predicate_ranges": predicate_ranges or {},
         "quote_hints": quote_hints or {},
-        "fewshot_examples": fewshot_examples
+        "fewshot_examples": fewshot_examples,
+        "article": _article_name(article)
     }
+
+    def page_name(uri):
+        """_local_name, but the article keeps its whole name ("AC/DC", not "DC")."""
+        if base["article"] and uri.strip("<> ") == f"http://dbpedia.org/resource/{base['article']}":
+            return base["article"]
+        return _local_name(uri)
 
     # ---- Node 0 + Node 1 run ONCE for the whole sentence ----
     st = dict(base)
@@ -2793,7 +2880,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
         if status in ("APPROVED", "OVERRIDE"):
             if literal_match:
                 kept = True
-                sub = _local_name(literal_match.group(1))
+                sub = page_name(literal_match.group(1))
                 rel = _local_name(literal_match.group(2))
                 _rng = (predicate_ranges or {}).get(rel, "")
                 _qh = (quote_hints or {}).get(rel)
@@ -2810,7 +2897,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                 obj = f'"{lit_val}"' if is_quoted else lit_val
             elif len(uris) == 3:
                 kept = True
-                sub = _local_name(uris[0])
+                sub = page_name(uris[0])
                 rel = _local_name(uris[1])
                 # Predicate alias remap: the LLM often emits a more-specific
                 # predicate (currentClub, formerTeam) than the benchmark gold,
@@ -2821,8 +2908,10 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                 # Restore a dropped middle initial when the resolver returned the
                 # redirect form (Abraham_Ribicoff) but the mention — and gold —
                 # carry the initial (Abraham A. Ribicoff -> Abraham_A._Ribicoff).
-                sub = _restore_middle_initial(sub, str(t.get("subject", "")))
-                sub = _canonicalize_comma_compound(sub, t.get("subject", ""))
+                # The article's own name is already the right one.
+                if sub != base["article"]:
+                    sub = _restore_middle_initial(sub, str(t.get("subject", "")))
+                    sub = _canonicalize_comma_compound(sub, t.get("subject", ""))
                 # LITERAL DECISION for entity-ranged predicates: did the object
                 # actually resolve, or did Node 2 return nothing (fallback minted
                 # a URI, flagged unresolved=True)? Unresolved -> quoted literal.
@@ -2835,7 +2924,7 @@ def extract_all_triples(sentence, allowed_predicates=None, literal_predicates=No
                     routed = _route_unresolved_value(t["object"], rel, quote_hints, value_formats)
                     obj = routed if routed is not None else f'"{t["object"].strip()}"'
                 else:
-                    obj = _restore_middle_initial(_local_name(uris[2]),
+                    obj = _restore_middle_initial(page_name(uris[2]),
                                                   str(t.get("object", "")))
                     obj = _canonicalize_comma_compound(obj, t.get("object", ""))
 
