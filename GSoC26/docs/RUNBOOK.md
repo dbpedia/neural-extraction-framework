@@ -75,7 +75,16 @@ EOF
 ```
 
 Each domain saves `results_<slug>.json` after every chunk, so a crash never
-costs more than one chunk; re-running a domain overwrites its file.
+costs more than one chunk. To pick up where a run stopped, call
+`chunked_domain(slug, resume=True)`: finished sentences are kept and only the
+rest run (sentences that errored are retried too; pass `retry_errors=False` to
+keep them). Without `resume=True`, re-running a domain starts again and
+overwrites its file. Only resume a file produced with the same model and flags.
+
+A sentence whose extraction raises (crash, timeout, API error) is scored as a
+miss, as before, but its row gets an `error` field and the summary line shows
+`errors=<n>` plus P/R/F1 over the sentences that actually ran. `zeros` now
+counts only real misses.
 Budget ~30–120 s/sentence depending on dbpedia.org's mood (the SPARQL gate
 and topology checks hit the live endpoint).
 
