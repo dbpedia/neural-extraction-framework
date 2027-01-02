@@ -75,10 +75,11 @@ EOF
 ```
 
 Each domain saves `results_<slug>.json` after every chunk, so a crash never
-costs more than one chunk. To pick up where a run stopped, call
-`chunked_domain(slug, resume=True)`: finished sentences are kept and only the
-rest run (sentences that errored are retried too; pass `retry_errors=False` to
-keep them). Without `resume=True`, re-running a domain starts again and
+costs more than one chunk. To pick up where a run stopped, change the call in
+the loop above to `ns["chunked_domain"](slug, resume=True)`: finished sentences
+are kept and only the rest run. Sentences that errored are retried too; to keep
+their saved error rows instead, use
+`ns["chunked_domain"](slug, resume=True, retry_errors=False)`. Without `resume=True`, re-running a domain starts again and
 overwrites its file. Only resume a file produced with the same model and flags.
 
 A sentence whose extraction raises (crash, timeout, API error) is scored as a

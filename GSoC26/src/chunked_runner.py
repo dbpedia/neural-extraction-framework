@@ -47,9 +47,9 @@ def _save_rows(rows, fname):
         json.dump(rows, fh, indent=2)
     os.replace(tmp, fname)
 
-def _load_saved(fname, test_ids, retry_errors):
+def _load_saved(fname, test_ids):
     """Rows from an earlier run of this domain, keyed by id. Errored rows are
-    dropped when retry_errors is set, so those sentences run again."""
+    kept, so they stay in the file until a retry replaces them."""
     if not os.path.exists(fname):
         return {}
     try:
@@ -58,8 +58,7 @@ def _load_saved(fname, test_ids, retry_errors):
     except ValueError as e:
         raise ValueError(f"{fname} is not valid JSON ({e}); move it aside or "
                          f"run with resume=False") from None
-    return {r["id"]: r for r in rows
-            if r.get("id") in test_ids and not (retry_errors and r.get("error"))}
+    return {r["id"]: r for r in rows if r.get("id") in test_ids}
 
 def _summary(rows):
     """(P, R, F1) averaged over rows; zeros if there are none."""
@@ -101,25 +100,28 @@ def chunked_domain(slug, chunk_size=22, chunk_cooldown=45, save_every_chunk=True
         retrieve_examples = None
 
     fname = f"results_{slug}.json"
-    results = _load_saved(fname, {t["id"] for t in tests}, retry_errors) if resume else {}
+    results = _load_saved(fname, {t["id"] for t in tests}) if resume else {}
+    # what still has to run: sentences with no row, plus errored rows if retrying
+    pending = {t["id"] for t in tests if t["id"] not in results
+               or (retry_errors and results[t["id"]].get("error"))}
     n = len(tests)
     n_chunks = (n + chunk_size - 1) // chunk_size
     print(f"\n{'#'*66}\n# {slug}: {n} sentences in {n_chunks} chunks of {chunk_size}")
     if resume:
-        print(f"# resuming from {fname}: {len(results)} done, {n-len(results)} to run")
+        print(f"# resuming from {fname}: {n-len(pending)} done, {len(pending)} to run")
     print(f"# cooldown {chunk_cooldown}s between chunks to reset the API window")
     print(f"{'#'*66}")
 
     for ci in range(n_chunks):
         chunk = tests[ci*chunk_size : (ci+1)*chunk_size]
-        todo = [t for t in chunk if t["id"] not in results]
+        todo = [t for t in chunk if t["id"] in pending]
         if not todo:
             continue   # finished in an earlier run: no work, no cooldown
         print(f"\n─── CHUNK {ci+1}/{n_chunks}  (sentences {ci*chunk_size+1}-{ci*chunk_size+len(chunk)}) ───", flush=True)
         t_chunk = time.time()
         for j, item in enumerate(chunk, 1):
             sid, sent = item["id"], item["sent"]
-            if sid in results:
+            if sid not in pending:
                 continue
             gt = gold.get(sid, [])
             t0 = time.time()
@@ -136,9 +138,9 @@ def chunked_domain(slug, chunk_size=22, chunk_cooldown=45, save_every_chunk=True
                 pred = out["triples"]
                 err = out.get("error")   # a wrapper may report a failure it caught
             except Exception as e:
-                # still scored as a miss, but recorded so it can't pass for one
-                pred = []
                 err = f"{type(e).__name__}: {str(e)[:200]}"
+            if err:
+                pred = []   # still scored as a miss, but recorded so it can't pass for one
             p, r, f = score_sentence(pred, gt)
             results[sid] = {"id":sid,"sent":sent,"gold":gt,"pred":pred,"p":p,"r":r,"f1":f}
             if err:

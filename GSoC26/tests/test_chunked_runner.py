@@ -116,6 +116,45 @@ def test_error_reported_by_wrapper():
         assert F == 0.0 and all(r["error"] == "TIMEOUT (>180s)" for r in rows)
 
 
+def test_wrapper_error_with_triples_is_a_miss():
+    # an error always counts as F1 = 0, even if the wrapper also returned triples
+    with _Env():
+        run = _runner()
+        by_sent = {t["sent"]: GOLD[t["id"]] for t in TESTS}
+        def wrapped(sentence, **kw):
+            return {"triples": by_sent[sentence], "error": "partial result"}
+        run.__globals__["extract_all_triples"] = wrapped
+        P, R, F, rows = run(SLUG, chunk_size=3, chunk_cooldown=0)
+        assert (P, R, F) == (0.0, 0.0, 0.0)
+        assert all(r["error"] == "partial result" and r["pred"] == [] for r in rows)
+
+
+def test_interrupted_retry_keeps_saved_errors():
+    # resume retrying s2 and s5 is interrupted after s2: the saved error row
+    # for s5 must still be in the file, so a later retry_errors=False keeps it
+    class Stop(BaseException):
+        pass
+    with _Env() as env:
+        _run(fail_on=["s2", "s5"])
+        run = _runner()
+        by_sent = {t["sent"]: GOLD[t["id"]] for t in TESTS}
+        def interrupted(sentence, **kw):
+            if sentence == "Sentence number 5.":
+                raise Stop()          # like Ctrl-C or a killed kernel
+            return {"triples": by_sent[sentence]}
+        run.__globals__["extract_all_triples"] = interrupted
+        try:
+            run(SLUG, chunk_size=3, chunk_cooldown=0, resume=True)
+        except Stop:
+            pass
+        saved = {r["id"]: r for r in env.saved()}
+        assert "error" not in saved["s2"]           # retried and saved
+        assert saved["s5"]["error"].startswith("TimeoutError")   # still there
+        calls = []
+        _, _, F, _ = _run(calls=calls, resume=True, retry_errors=False)
+        assert calls == [] and abs(F - 6 / 7) < 1e-9
+
+
 def test_resume_keep_errors():
     with _Env():
         _run(fail_on=["s2"])
